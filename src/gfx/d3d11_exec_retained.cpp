@@ -159,8 +159,9 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 				}
 			}
 			const Im3DDrawSubmit *effDraws = imDraws;
-			std::vector<Im3DDrawSubmit> patchedImDraws;
 			if (!isReplay && m_smallOffEvCnt > 0u && imDraws) {
+				auto &patchedImDraws = m_patchedImDraws;
+				patchedImDraws.clear();
 				for (uint32_t di = 0; di < c.drawCount; ++di) {
 					if (!imDraws[di].srv) continue;
 					ID3D11Resource *sRes = nullptr;
@@ -213,7 +214,7 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 					m_retained.TrimPools();
 					if (m_retained.PoolEpoch() != ep0) InvalidateReplayCl();
 				}
-				if (g_cfg.ambientOcclusion == 0u) m_hbao.ReleaseRuntimeTargets();
+				if (FrameConfig().ambientOcclusion == 0u) m_hbao.ReleaseRuntimeTargets();
 				ReleaseSimColorSnapshots();
 				if (m_ctx) m_ctx->Flush();
 			}
@@ -683,7 +684,7 @@ void D3D11Executor::UploadTex2DZeroStall(const CmdUploadTex2D &c, const uint8_t 
 	}
 	if (isFullRect && m_ctx1 && m_hasCopyDiscard) {
 		m_ctx1->UpdateSubresource1(c.tex, c.subres, nullptr, src, c.rowPitch, 0u, D3D11_COPY_DISCARD);
-	} else if (isBC || isFullRect) {
+	} else if (isFullRect) {
 		m_ctx->UpdateSubresource(c.tex, c.subres, nullptr, src, c.rowPitch, 0u);
 	} else {
 		const D3D11_BOX box{ c.x, c.y, 0u, c.x + c.w, c.y + c.h, 1u };

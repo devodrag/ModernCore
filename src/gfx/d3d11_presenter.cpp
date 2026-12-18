@@ -68,7 +68,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	m_crossAdapterDisplay   = m_exec.IsHybridGpu();
 	m_lastFseMonitor        = m_hwnd ? MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
 	m_lastFseWantRaw        = false;
-	m_lastCfgFse            = g_cfg.exclusiveFullscreen && !g_cfg.borderless;
+	m_lastCfgFse            = FrameConfig().exclusiveFullscreen && !FrameConfig().borderless;
 	m_fseCrossAdapterLogged = false;
 
 	m_ctx->QueryInterface(IID_PPV_ARGS(&m_ctx1));
@@ -206,7 +206,7 @@ bool D3D11Presenter::CreateSwapChainAndBackbuffer(UINT w, UINT h)
 		scd.Width = w; scd.Height = h; scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; scd.SampleDesc = { 1, 0 };
 		scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; scd.BufferCount = SwapBufferCount();
 		scd.Scaling = DXGI_SCALING_STRETCH; scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; scd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-		const UINT tearFlag = (m_tearingSupported && g_cfg.allowTearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+		const UINT tearFlag = (m_tearingSupported && FrameConfig().allowTearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 		scd.Flags = tearFlag; // Zero-modeset FSE on native res; ALLOW_MODE_SWITCH is added only for non-native FSE.
 		IDXGISwapChain1 *sc1 = nullptr;
 		hr = fac2->CreateSwapChainForHwnd(m_dev, m_hwnd, &scd, nullptr, nullptr, &sc1);
@@ -349,7 +349,7 @@ void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID
 	if (colorSrv) colorSrv->AddRef();
 	if (mainRtv)  mainRtv->AddRef();
 	m_slotFree[slot].store(false, std::memory_order_release);
-	const HANDLE executed = m_slotEvents.Begin(slot, g_cfg.asyncPresent);
+	const HANDLE executed = m_slotEvents.Begin(slot, FrameConfig().asyncPresent);
 
 	AcquireSRWLockExclusive(&m_queueLock);
 	m_pendingWork[m_qTail] = { slot, colorSrv, mainRtv, releaseQueue, frameId, isMinimized, allowReplay, preserveReplay, executed };
@@ -470,8 +470,8 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	} else {
 		dctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, subres, nullptr);
 	}
-	const bool canInterleave = (m_replaySlot >= 0) && m_cachedFocused && g_cfg.decoupledTick &&
-	                           g_cfg.cameraInterp && (GetMaxFps() == 0u || GetMaxFps() > g_cfg.simHz) &&
+	const bool canInterleave = (m_replaySlot >= 0) && m_cachedFocused && FrameConfig().decoupledTick &&
+	                           FrameConfig().cameraInterp && (GetMaxFps() == 0u || GetMaxFps() > FrameConfig().simHz) &&
 	                           SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
 	                           !m_deviceRemoved.load(std::memory_order_acquire);
 	D3D11_MAPPED_SUBRESOURCE ms{};
@@ -698,7 +698,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 	const bool needTear = (curCap == 0u || curCap > m_displayRefreshHz);
 	if (noTear > 0)
 		m_noTearFrames.store(noTear - 1, std::memory_order_release);
-	else if (!m_isExclusiveFs.load(std::memory_order_acquire) && m_swapChainHasTearing && g_cfg.allowTearing &&
+	else if (!m_isExclusiveFs.load(std::memory_order_acquire) && m_swapChainHasTearing && FrameConfig().allowTearing &&
 	         m_cachedFocused && !m_focusInvalidated.load(std::memory_order_acquire) && needTear)
 		flags = DXGI_PRESENT_ALLOW_TEARING;
 
@@ -787,7 +787,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 
 	const uint32_t cap = GetMaxFps();
 	const bool subtickDownsample = mc::sim::IsSubtickDownsampleActive();
-	const uint32_t effCfgSimHz = (g_cfg.cameraInterp || (cap > 0u && g_cfg.simHz > cap)) ? g_cfg.simHz : 0u;
+	const uint32_t effCfgSimHz = (FrameConfig().cameraInterp || (cap > 0u && FrameConfig().simHz > cap)) ? FrameConfig().simHz : 0u;
 	uint32_t effSimHz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, cap, effSimHz, presentStride);
 	const bool lockStepDownsample = !subtickDownsample && (presentStride > 1u);
@@ -796,7 +796,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 
 	// Enable sub-tick interpolation only when True-3D Replay has headroom (skip when GPU-bound below SimHz to avoid alpha=1.35 snapbacks).
 	const float curFps = m_measuredRenderFps.load(std::memory_order_relaxed);
-	const bool wantInterp = g_cfg.cameraInterp && !subtickDownsample && !lockStepDownsample &&
+	const bool wantInterp = FrameConfig().cameraInterp && !subtickDownsample && !lockStepDownsample &&
 	                        (effCfgSimHz > 0u) && (cap == 0u || cap > effCfgSimHz) && !UpdateGpuBoundNoReplay(effCfgSimHz, cap, curFps);
 	const auto work = ClassifyPresentWork(wi.isMinimized, wi.colorSrv != nullptr);
 	const bool visible = work == PresentWork::Visible;
@@ -806,7 +806,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		WaitForGpuPaceSlot(1u, false);
 		if (work == PresentWork::Minimized) Sleep(16);
 	} else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundState.active) &&
-	         g_cfg.decoupledTick && !ShouldBypassGpuPaceQuery(cap, curFps))
+	         FrameConfig().decoupledTick && !ShouldBypassGpuPaceQuery(cap, curFps))
 		WaitForGpuPaceSlot(wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u) : 2u, false);
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);
 	const float presCapMs = (m_localEmaPresMs > 0.1f) ? (m_localEmaPresMs + 0.5f) : 2.5f;
@@ -848,8 +848,8 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	                    m_tsDisjoint[m_tsWriteIdx] && m_tsStart[m_tsWriteIdx] && m_tsEnd[m_tsWriteIdx];
 	if (doGpuQ) { PollGpuTimer(); m_ctx->Begin(m_tsDisjoint[m_tsWriteIdx]); m_ctx->End(m_tsStart[m_tsWriteIdx]); }
 
-	const bool canPinReplay = wantInterp && wi.allowReplay && g_cfg.decoupledTick && (g_cfg.simHz > 0u) && (cap == 0u || cap > g_cfg.simHz) &&
-	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(g_cfg.simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && visible && wi.mainRtv != nullptr;
+	const bool canPinReplay = wantInterp && wi.allowReplay && FrameConfig().decoupledTick && (FrameConfig().simHz > 0u) && (cap == 0u || cap > FrameConfig().simHz) &&
+	                          (m_lastGpuMs <= 0.0f || m_lastGpuMs < (1000.0f / static_cast<float>(FrameConfig().simHz)) + 1.5f) && SentinelLevel() >= DegradeLevel::kL4UniversalUltra && visible && wi.mainRtv != nullptr;
 	m_lastCanPinReplay = canPinReplay;
 	ID3D11Texture2D *simColorTex = nullptr;
 	bool simMatchSwap = false;
@@ -873,7 +873,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	if (!willRefreshSim) m_presentSchedule.lastEvalQpc = evalQpc;
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
-	const bool hasLive = !willRefreshSim && wantInterp && wi.allowReplay && g_cfg.decoupledTick && m_liveViewFn &&
+	const bool hasLive = !willRefreshSim && wantInterp && wi.allowReplay && FrameConfig().decoupledTick && m_liveViewFn &&
 	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, evalQpc, wi.frameId);
 	const bool simDirectBb = m_exec.Execute(m_cmdBufs[wi.slot], false, hasLive ? &liveView : nullptr, wi.mainRtv,
 	               simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,
@@ -943,6 +943,7 @@ void D3D11Presenter::ThreadLoop()
 	m_qpcToMs = 1000.0 / static_cast<double>(m_qpcFreq);
 
 	for (;;) {
+		RefreshRenderConfig();
 		if ((++m_hbCounter & 63u) == 0u) RenderHeartbeat();
 
 		// Resource creation can observe removal before the next Present, or prevent that Present entirely.
@@ -983,7 +984,7 @@ void D3D11Presenter::ThreadLoop()
 			m_slotEvents.Complete(wi.executed);
 			// During heavy streaming bursts (preserveReplay), interleave a live Replay frame
 			// whenever >=2 ms elapsed since last Present (unless SimThread is waiting on a sync readback).
-			if (wi.preserveReplay && !syncWaiting && m_replaySlot >= 0 && m_cachedFocused && g_cfg.decoupledTick &&
+			if (wi.preserveReplay && !syncWaiting && m_replaySlot >= 0 && m_cachedFocused && FrameConfig().decoupledTick &&
 			    SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
 			    !m_deviceRemoved.load(std::memory_order_acquire) && m_lastPresentQpc > 0) {
 				LARGE_INTEGER nowQ{};
@@ -1006,7 +1007,7 @@ void D3D11Presenter::ThreadLoop()
 		}
 		if (m_stop.load(std::memory_order_acquire)) { ReleaseReplaySlot(); break; }
 
-		if (m_replaySlot >= 0 && g_cfg.decoupledTick &&
+		if (m_replaySlot >= 0 && FrameConfig().decoupledTick &&
 		    SentinelLevel() >= DegradeLevel::kL4UniversalUltra && !m_deviceRemoved.load(std::memory_order_acquire)) {
 			if (m_focusInvalidated.exchange(false, std::memory_order_acq_rel) || !m_cachedFocused || m_lastPresentQpc == 0 ||
 			    (m_lastPresentQpc - m_lastFocusCheckQpc) >= (m_qpcFreq >> 6)) {

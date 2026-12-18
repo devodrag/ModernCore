@@ -713,7 +713,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			               : ((!useCustomVs || m_vs->Compiled().wroteFog) ? 4u : ((fvm != 0u) ? ((fvm == D3DFOG_EXP) ? 2u : ((fvm == D3DFOG_EXP2) ? 3u : 1u)) : 0u));
 			const float span = fEnd - fStart;
 			const float invSpan = (span > 1e-4f) ? (1.0f / span) : ((fEnd > 5.0f) ? 1e6f : 0.0f);
-			const bool fogOn = g_cfg.shaderFog && (mCode != 0u) && (m_rs[D3DRS_FOGENABLE] != 0u) && !isRhw && (m_rs[D3DRS_ZENABLE] != 0u) && IsPerspective3DProj(m_proj) && ((mCode != 1u) || (fEnd > 5.0f));
+			const bool fogOn = FrameConfig().shaderFog && (mCode != 0u) && (m_rs[D3DRS_FOGENABLE] != 0u) && !isRhw && (m_rs[D3DRS_ZENABLE] != 0u) && IsPerspective3DProj(m_proj) && ((mCode != 1u) || (fEnd > 5.0f));
 			if (!fogOn) {
 				if (!prepSkip && m_cbPsFogOff && m_boundPsFogObj != m_cbPsFogOff) { m_ctx->PSSetConstantBuffers(3, 1, &m_cbPsFogOff); m_boundPsFogObj = m_cbPsFogOff; m_boundPsFogRingFirst = 0xFFFFFFFFu; }
 			} else if (cbHit && cbHit->psFogFirst != 0xFFFFFFFFu) {

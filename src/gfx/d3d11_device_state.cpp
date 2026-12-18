@@ -272,7 +272,7 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3DSurface9 *rt)
 {
-	if (idx != 0) return D3D_OK;
+	if (idx != 0 || !rt) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(rt);

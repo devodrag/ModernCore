@@ -783,11 +783,15 @@ static const char kFfpPsHlsl[] = "";
 bool CompileHlsl(const char *src, size_t len, const char *entry, const char *profile,
                  std::vector<uint8_t> &outDxbc, bool silent)
 {
+	if (!src || !len || !entry || !*entry || !profile || !*profile) {
+		outDxbc.clear();
+		return false;
+	}
 #if defined(MC_HAS_PRECOMPILED_SHADERS)
 	{
 		const uint8_t *prePtr = nullptr;
 		size_t preSz = 0;
-		if (entry && profile && LookupPrecompiledDxbc(entry, profile, prePtr, preSz)) {
+		if (LookupPrecompiledDxbc(entry, profile, prePtr, preSz)) {
 			outDxbc.assign(prePtr, prePtr + preSz);
 			return true;
 		}

@@ -326,7 +326,7 @@ bool Camera1000Hz::IsSimAimingYawLocked() const
 
 void Camera1000Hz::PublishSubtickCamera(int64_t subtickPeriodQpc, bool preRender)
 {
-	if (!g_cfg.cameraInterp || !m_hasPrev || !m_lastAllowed || !m_camMatrixVerified || m_prevSnap.snapped)
+	if (!FrameConfig().cameraInterp || !m_hasPrev || !m_lastAllowed || !m_camMatrixVerified || m_prevSnap.snapped)
 		return;
 	if (!m_prevSnap.hasTarget || m_prevSnap.isFirstPerson)
 		return;

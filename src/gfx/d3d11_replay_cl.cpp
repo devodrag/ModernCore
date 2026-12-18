@@ -797,8 +797,8 @@ bool D3D11Executor::TryExecuteReplayCl(const FrameCmdBuffer &buf, bool isReplay,
 		return false;
 	ID3D11RenderTargetView *wantRtv = m_replayClDirectBb ? overrideMainRtv : mainRtv;
 	const bool curLivePose = mc::retained::HasLocalLivePose();
-	if (m_replayClSeq != buf.FrameSeq() || m_replayClRtv != wantRtv || !wantRtv || (m_replayClUsedMsaa2d && !m_msaa2dSrv) || (liveViewOverride != nullptr) != m_clRecordedWithLiveView || curLivePose != m_clRecordedWithLivePose || m_clHbaoQuality != g_cfg.ambientOcclusion) {
-		if (IsDebugSessionActive()) DebugSessionRecordClInvalidation(buf.FrameSeq(), (m_clHbaoQuality != g_cfg.ambientOcclusion) ? "hbao" : ((curLivePose != m_clRecordedWithLivePose) ? "livePose" : ((m_replayClSeq != buf.FrameSeq()) ? "seq" : ((m_replayClRtv != wantRtv) ? "rtv" : "liveView"))));
+	if (m_replayClSeq != buf.FrameSeq() || m_replayClRtv != wantRtv || !wantRtv || (m_replayClUsedMsaa2d && !m_msaa2dSrv) || (liveViewOverride != nullptr) != m_clRecordedWithLiveView || curLivePose != m_clRecordedWithLivePose || m_clHbaoQuality != FrameConfig().ambientOcclusion) {
+		if (IsDebugSessionActive()) DebugSessionRecordClInvalidation(buf.FrameSeq(), (m_clHbaoQuality != FrameConfig().ambientOcclusion) ? "hbao" : ((curLivePose != m_clRecordedWithLivePose) ? "livePose" : ((m_replayClSeq != buf.FrameSeq()) ? "seq" : ((m_replayClRtv != wantRtv) ? "rtv" : "liveView"))));
 		InvalidateReplayCl(); return false;
 	}
 	if (m_clRecordedWithLiveView && m_clCulledAnyPass && liveViewOverride) {
@@ -871,7 +871,7 @@ void D3D11Executor::BeginReplayClRecordCtx(const FrameCmdBuffer &buf, const Main
 	m_clVsFrameSlotCount = 0u; m_clPassMotionSlotCount = 0u;
 	m_clHasTrans = false; m_clHasRadar = false; m_clCulledAnyPass = false;
 	m_clRadarRotated = (liveViewOverride != nullptr) && (fabsf(radarDYaw) > 1e-4f);
-	m_clUsesWorldText = false; m_clUsesHbao = false; m_clReprojCamCount = 0u; m_clWtLiveView = false; m_clHbaoQuality = g_cfg.ambientOcclusion;
+	m_clUsesWorldText = false; m_clUsesHbao = false; m_clReprojCamCount = 0u; m_clWtLiveView = false; m_clHbaoQuality = FrameConfig().ambientOcclusion;
 	m_clRecordedWithLiveView = (liveViewOverride != nullptr); m_clRecordedWithLivePose = mc::retained::HasLocalLivePose(); m_clRecordProjScale = m_replayProjScale;
 	if (liveViewOverride) {
 		m_clGuardView = *liveViewOverride;

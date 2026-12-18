@@ -451,13 +451,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDeviceCaps(D3DCAPS9 *pCaps)
 {
 	if (!pCaps) return D3DERR_INVALIDCALL;
 	if (m_parentD3D && SUCCEEDED(m_parentD3D->GetDeviceCaps(m_createParams.AdapterOrdinal, m_createParams.DeviceType, pCaps))) {
-		pCaps->Caps2                  |= D3DCAPS2_FULLSCREENGAMMA;
+		LimitProxyCaps(*pCaps);
 		pCaps->VertexShaderVersion     = D3DVS_VERSION(3, 0);
 		pCaps->PixelShaderVersion      = D3DPS_VERSION(3, 0);
 		pCaps->MaxSimultaneousTextures = 8;
-		pCaps->MaxTextureBlendStages   = 4;
 		pCaps->MaxActiveLights         = 8;
-		pCaps->NumSimultaneousRTs      = 1;
 		return D3D_OK;
 	}
 	memset(pCaps, 0, sizeof(*pCaps));
@@ -481,20 +479,17 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDeviceCaps(D3DCAPS9 *pCaps)
 	                                    D3DPTADDRESSCAPS_CLAMP | D3DPTADDRESSCAPS_BORDER;
 	pCaps->MaxTextureWidth            = 8192;
 	pCaps->MaxTextureHeight           = 8192;
-	pCaps->MaxTextureBlendStages      = 8;
 	pCaps->MaxSimultaneousTextures    = 8;
 	pCaps->MaxActiveLights            = 8;
-	pCaps->MaxUserClipPlanes          = 6;
 	pCaps->MaxVertexBlendMatrices     = 4;
 	pCaps->MaxPrimitiveCount          = 1048575;
 	pCaps->MaxVertexIndex             = 1048575;
-	pCaps->MaxStreams                 = 4;
 	pCaps->MaxStreamStride            = 256;
 	pCaps->VertexShaderVersion        = D3DVS_VERSION(3, 0);
 	pCaps->MaxVertexShaderConst       = 256;
 	pCaps->PixelShaderVersion         = D3DPS_VERSION(3, 0);
-	pCaps->NumSimultaneousRTs         = 4;
 	pCaps->MaxAnisotropy              = 16;
+	LimitProxyCaps(*pCaps);
 	return D3D_OK;
 }
 
@@ -548,6 +543,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Reset(D3DPRESENT_PARAMETERS *pPP)
 HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 {
 	m_resetDispatch.Begin();
+	m_inScene.store(false, std::memory_order_relaxed);
 	if (m_presenter.IsDeviceRemoved()) { if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u)); return D3DERR_DEVICELOST; }
 	if (m_retainedResetFn) m_retainedResetFn();
 	return m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
@@ -625,24 +621,27 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndScene()
 {
+	if (!m_inScene.load(std::memory_order_relaxed)) return D3DERR_INVALIDCALL;
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
 	static thread_local bool t_inEndScene = false;
 	if (m_detourEndScene && !t_inEndScene && !IsExternalCaptureD3D9Detour(m_detourEndScene)) {
 		t_inEndScene = true;
-		HRESULT hr = D3D_OK; const uint32_t seq0 = m_endSceneInternalSeq;
+		HRESULT hr = D3D_OK; const uint32_t seq0 = m_endSceneDispatch.sequence;
 		const bool ok = InvokeD3D9EndSceneDetourSafe(m_detourEndScene, this, hr);
 		t_inEndScene = false;
 		if (!ok) m_detourEndScene = nullptr;
-		if (ok || m_endSceneInternalSeq != seq0) return hr;
+		if (m_endSceneDispatch.Resolve(seq0, ok, hr)) return hr;
 	}
 	return EndSceneInternal();
 }
 
 HRESULT ProxyD3D11Device9::EndSceneInternal()
 {
-	++m_endSceneInternalSeq; FlushRetainedIfPending();
+	m_endSceneDispatch.Begin();
+	if (!m_inScene.exchange(false, std::memory_order_relaxed)) return m_endSceneDispatch.result = D3DERR_INVALIDCALL;
+	FlushRetainedIfPending();
 	LARGE_INTEGER li{}; QueryPerformanceCounter(&li); m_dbgEndSceneQpc = li.QuadPart; SetSimCpuPhase(kSimPhaseEndToPres);
-	return D3D_OK;
+	return m_endSceneDispatch.result = D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST RECT *pDst, HWND hWnd, CONST RGNDATA *pDirty)
@@ -650,24 +649,30 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST REC
 	static thread_local bool t_inPresent = false;
 	if (m_detourPresent && !t_inPresent && !IsExternalCaptureD3D9Detour(m_detourPresent)) {
 		t_inPresent = true;
-		HRESULT hr = D3D_OK; const uint32_t seq0 = m_presentInternalSeq;
+		HRESULT hr = D3DERR_DEVICELOST; const uint32_t seq0 = m_presentDispatch.sequence;
 		const bool ok = InvokeD3D9PresentDetourSafe(m_detourPresent, this, pSrc, pDst, hWnd, pDirty, hr);
 		t_inPresent = false;
 		if (!ok) m_detourPresent = nullptr;
-		if (ok || m_presentInternalSeq != seq0) return hr;
+		if (m_presentDispatch.Resolve(seq0, ok, hr)) return hr;
 	}
 	return PresentInternal();
 }
 
 HRESULT ProxyD3D11Device9::PresentInternal()
 {
-	if (++m_presentInternalSeq == 1u)
+	m_presentDispatch.Begin();
+	if (m_presentDispatch.sequence == 1u)
 		LogInfo("Boot: entering first D3D9 Present");
-	LARGE_INTEGER tp0{}, tp1{};
+	LARGE_INTEGER tp0{};
 	QueryPerformanceCounter(&tp0); SetSimCpuPhase(kSimPhasePresent);
 	mc::sim::SetRendererOptWidePhase(false);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
-	ApiLockGuard lock(&m_apiLock);
+	return m_presentDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return PresentLocked(tp0); });
+}
+
+HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
+{
+	LARGE_INTEGER tp1{};
 	DrainAsyncUploads(); FlushOffscreenCmdIfDirty(); m_mainColorCopied = false;
 	if (m_presenter.IsDeviceRemoved()) { if (m_curCmd) m_curCmd->Reset(static_cast<uint32_t>(m_frameId.fetch_add(1u, std::memory_order_relaxed) + 1u)); return D3DERR_DEVICELOST; }
 	m_presenter.SyncExclusiveFullscreenMain(false);
@@ -886,6 +891,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 	if (dstR) c.dstRect = *dstR;
 	c.linearFilter = (filter >= D3DTEXF_LINEAR) ? 1u : 0u;
 	cmd.Emit(CmdOp::StretchRect, c);
+	if (!cmd.CanReplay()) return D3DERR_OUTOFVIDEOMEMORY;
 	if (d->Subresource() == 0 && d->OwnerTex() && d->OwnerTex()->HasAutoGenMips() && d->OwnerTex()->FullSrv()) { RecordGenerateMips(d->OwnerTex(), d->OwnerTex()->FullSrv()); d->OwnerTex()->MarkAllMipsUploaded(); }
 	return D3D_OK;
 }

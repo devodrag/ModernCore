@@ -526,10 +526,11 @@ bool RegisterSampCommand(const char *name, void(__cdecl *handler)(const char *))
 		return false;
 	}
 
-	if (slotIdx < 0 && g_regCmdCount < 8)
+	if (slotIdx < 0 && g_regCmdCount < 8) {
 		slotIdx = g_regCmdCount++;
-	if (slotIdx >= 0) {
 		_snprintf_s(g_regCmds[slotIdx].name, sizeof(g_regCmds[slotIdx].name), _TRUNCATE, "%s", name);
+	}
+	if (slotIdx >= 0) {
 		g_regCmds[slotIdx].handler    = handler;
 		g_regCmds[slotIdx].registered = true;
 	}
@@ -546,13 +547,15 @@ void EnsureSampCommandsRegistered()
 	void *inputObj = nullptr;
 	if (!SafeReadBytes(si.pInputPtr, &inputObj, sizeof(inputObj)) || !inputObj)
 		return;
-	if (inputObj == g_regInputObj)
-		return;
-	LogInfo("SampDetect: CInput recreated (0x%08X -> 0x%08X) -> re-registering commands",
-	        static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_regInputObj)),
-	        static_cast<unsigned>(reinterpret_cast<uintptr_t>(inputObj)));
+	if (inputObj != g_regInputObj) {
+		LogInfo("SampDetect: CInput recreated (0x%08X -> 0x%08X) -> re-registering commands",
+		        static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_regInputObj)),
+		        static_cast<unsigned>(reinterpret_cast<uintptr_t>(inputObj)));
+		for (int i = 0; i < g_regCmdCount; ++i) g_regCmds[i].registered = false;
+		g_regInputObj = inputObj;
+	}
 	for (int i = 0; i < g_regCmdCount; ++i) {
-		if (g_regCmds[i].name[0] && g_regCmds[i].handler)
+		if (!g_regCmds[i].registered && g_regCmds[i].name[0] && g_regCmds[i].handler)
 			RegisterSampCommand(g_regCmds[i].name, g_regCmds[i].handler);
 	}
 }

@@ -702,7 +702,7 @@ D3D11Executor::MainTargetInfo D3D11Executor::AnalyzeMainTarget(const FrameCmdBuf
 						info.overwritesMainFirst = true;
 					decidedFirst = true;
 				}
-				if (g_cfg.ambientOcclusion > 0u && !aoWorldLocked && c.itemCount > 0u && isPersp3d(c.env.proj) && isFullMainVp()) {
+				if (FrameConfig().ambientOcclusion > 0u && !aoWorldLocked && c.itemCount > 0u && isPersp3d(c.env.proj) && isFullMainVp()) {
 					const auto *items = buf.RetainedDrawsAt(c.itemArenaOff);
 					bool hasOpaque = false;
 					if (items) {

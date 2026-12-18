@@ -129,6 +129,7 @@ struct SessionState {
 	ULONGLONG lastSecMs    = 0;
 	uint32_t  targetSec    = 15u;
 	bool      silent       = false;
+	uint32_t  dumpTicket   = 0;
 	char      noteAnsi[160] = {};
 
 	// Start diag snapshot for end deltas
@@ -306,6 +307,20 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	const double avgSimHz     = (avgSimDtMs > 1e-4)  ? (1000.0 / avgSimDtMs)  : 0.0;
 	const double presPct      = (avgRenderDt > 1e-4) ? (100.0 * avgPresentMs / avgRenderDt) : 0.0;
 
+	if (snap.silent) {
+		// Automatic reports contain aggregate counters only. No file collection or disk round trip.
+		if (AutoReportsEnabled()) {
+			char desc[256]{};
+			_snprintf_s(desc, sizeof(desc), _TRUNCATE, "[AUTO-DEBUG %us] FPS=%.0f Sim=%.0fHz Pres=%.2fms cfDrop=%llu wsd=%llu",
+			            snap.targetSec, avgFps, avgSimHz, avgPresentMs,
+			            static_cast<unsigned long long>(snap.cfDropCount), static_cast<unsigned long long>(snap.wsdCount));
+			IssueReportSubmitWithDumpAsync(desc, nullptr, true);
+		}
+		delete fa;
+		g_finalizing.store(false, std::memory_order_release);
+		return 0;
+	}
+	RefreshRenderConfig();
 	std::string out;
 	out.reserve(48u * 1024u);
 	char line[512]{};
@@ -411,10 +426,10 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	out += line;
 	_snprintf_s(line, sizeof(line), _TRUNCATE,
 	            "  Config: SimHz=%u MaxFps=%u PedTick=%u AO=%u CamInterp=%d Raw1000=%d Decoupled=%d Borderless=%d FSE=%d Tear=%d\n",
-	            g_cfg.simHz, GetMaxFps(), g_cfg.pedTickHz, g_cfg.ambientOcclusion,
-	            g_cfg.cameraInterp ? 1 : 0, g_cfg.rawInput1000Hz ? 1 : 0,
-	            g_cfg.decoupledTick ? 1 : 0, g_cfg.borderless ? 1 : 0,
-	            g_cfg.exclusiveFullscreen ? 1 : 0, g_cfg.allowTearing ? 1 : 0);
+	            FrameConfig().simHz, GetMaxFps(), FrameConfig().pedTickHz, FrameConfig().ambientOcclusion,
+	            FrameConfig().cameraInterp ? 1 : 0, FrameConfig().rawInput1000Hz ? 1 : 0,
+	            FrameConfig().decoupledTick ? 1 : 0, FrameConfig().borderless ? 1 : 0,
+	            FrameConfig().exclusiveFullscreen ? 1 : 0, FrameConfig().allowTearing ? 1 : 0);
 	out += line;
 	_snprintf_s(line, sizeof(line), _TRUNCATE,
 	            "  Totals: SimFrames=%llu RepFrames=%llu AvgFPS=%.1f AvgSimHz=%.1f SimExec=%.2fms RepExec=%.2fms Pres=%.2fms AvgGpu=%.2fms MinFreeVA=%uMB PeakWS=%uMB\n",
@@ -561,12 +576,10 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 	DebugSessionCamAppendReport(out);
 	DebugDeepAppendReport(out);
 
-	char dumpPath[MAX_PATH]{}, tmpDir[MAX_PATH]{};
-	if (GetTempPathA(sizeof(tmpDir), tmpDir) > 0)
-		_snprintf_s(dumpPath, sizeof(dumpPath), _TRUNCATE, "%sModernCore_dump.tmp", tmpDir);
-	else
-		_snprintf_s(dumpPath, sizeof(dumpPath), _TRUNCATE, "%s\\ModernCore_dump.tmp", PluginDir());
-	HANDLE hfIn = CreateFileA(dumpPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	char dumpPath[MAX_PATH]{};
+	HANDLE hfIn = TakeFrameDump(snap.dumpTicket, dumpPath, sizeof(dumpPath))
+		? CreateFileA(dumpPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
+		: INVALID_HANDLE_VALUE;
 	if (hfIn != INVALID_HANDLE_VALUE) {
 		LARGE_INTEGER sz{};
 		if (GetFileSizeEx(hfIn, &sz) && sz.QuadPart > 0) {
@@ -583,32 +596,26 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 		DeleteFileA(dumpPath);
 	}
 
-	char autoTmp[MAX_PATH]{};
 	const char *outPath = LogPath();
-	if (snap.silent) {
-		if (GetTempPathA(sizeof(tmpDir), tmpDir) > 0) _snprintf_s(autoTmp, sizeof(autoTmp), _TRUNCATE, "%sModernCore_autodebug.tmp", tmpDir);
-		else _snprintf_s(autoTmp, sizeof(autoTmp), _TRUNCATE, "%s\\ModernCore_autodebug.tmp", PluginDir());
-		outPath = autoTmp;
+	HANDLE hf = CreateFileA(outPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+	                        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hf == INVALID_HANDLE_VALUE) {
+		LogWarn("DebugSession: could not open %s", outPath);
+		delete fa;
+		g_finalizing.store(false, std::memory_order_release);
+		return 0;
 	}
-	HANDLE hf = CreateFileA(outPath, snap.silent ? GENERIC_WRITE : FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-	                        nullptr, snap.silent ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (hf != INVALID_HANDLE_VALUE) {
-		DWORD wr = 0;
-		if (!snap.silent) { SetFilePointer(hf, 0, nullptr, FILE_END); WriteFile(hf, "\r\n", 2u, &wr, nullptr); }
-		WriteFile(hf, out.data(), static_cast<DWORD>(out.size()), &wr, nullptr);
-		CloseHandle(hf);
-	}
-	if (!snap.silent) {
+	DWORD wr = 0;
+	const bool written = WriteFile(hf, "\r\n", 2u, &wr, nullptr) &&
+	                     WriteFile(hf, out.data(), static_cast<DWORD>(out.size()), &wr, nullptr) && wr == out.size();
+	CloseHandle(hf);
+	if (written) {
 		LogInfo("DebugSession: finished (%.1fs, sim=%llu rep=%llu fps=%.1f pres=%.2fms cfDrops=%llu anom=%u) -> %s",
 		        durSec, static_cast<unsigned long long>(snap.simFrames), static_cast<unsigned long long>(snap.repFrames),
 		        avgFps, avgPresentMs, static_cast<unsigned long long>(snap.cfDropCount), snap.anomalyCount, outPath);
 	}
 	char desc[256]{};
-	if (snap.silent) {
-		_snprintf_s(desc, sizeof(desc), _TRUNCATE, "[AUTO-DEBUG %us] FPS=%.0f Sim=%.0fHz Pres=%.2fms cfDrop=%llu wsd=%llu",
-		            snap.targetSec, avgFps, avgSimHz, avgPresentMs,
-		            static_cast<unsigned long long>(snap.cfDropCount), static_cast<unsigned long long>(snap.wsdCount));
-	} else if (snap.noteAnsi[0]) {
+	if (snap.noteAnsi[0]) {
 		_snprintf_s(desc, sizeof(desc), _TRUNCATE, "[DEBUG %us] %s (FPS=%.0f Sim=%.0fHz Pres=%.2fms cfDrop=%llu)",
 		            snap.targetSec, snap.noteAnsi, avgFps, avgSimHz, avgPresentMs, static_cast<unsigned long long>(snap.cfDropCount));
 	} else {
@@ -616,7 +623,8 @@ DWORD WINAPI FinalizeSessionWorkerProc(LPVOID param)
 		            snap.targetSec, avgFps, avgSimHz, avgPresentMs,
 		            static_cast<unsigned long long>(snap.cfDropCount), static_cast<unsigned long long>(snap.wsdCount));
 	}
-	IssueReportSubmitWithDumpAsync(desc, outPath, snap.silent);
+	if (written) IssueReportSubmitWithDumpAsync(desc, outPath, false);
+	else LogWarn("DebugSession: failed to append the capture to %s", outPath);
 	delete fa;
 	g_finalizing.store(false, std::memory_order_release);
 	return 0;
@@ -627,9 +635,9 @@ void FinalizeAndUploadSession()
 	auto *fa = new (std::nothrow) FinalizeArgs;
 	AcquireSRWLockExclusive(&g_lock);
 	const bool active = g_debugSessionActive.exchange(false, std::memory_order_acq_rel);
-	if (!fa || !active) {
+	if (!fa || !active || (g_sess.silent && !AutoReportsEnabled())) {
 		ReleaseSRWLockExclusive(&g_lock);
-		if (active) LogWarn("DebugSession: out of memory saving the capture");
+		if (active && !fa) LogWarn("DebugSession: out of memory saving the capture");
 		delete fa;
 		return;
 	}
@@ -655,6 +663,7 @@ void DebugSessionRecordSwapMeta(uint32_t w, uint32_t h, uint32_t bufCnt, uint32_
 
 void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 {
+	if (silent && !AutoReportsEnabled()) return;
 	if (g_finalizing.load(std::memory_order_acquire)) {
 		if (silent) return;
 		SendSampChatInfo("{FF6EC7}<ModernCore> {FFFFFF}Previous debug report is finishing, try again in 1s.");
@@ -688,6 +697,7 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 	g_sess.lastSecMs = now;
 	g_sess.targetSec = seconds;
 	g_sess.silent    = silent;
+	if (!silent) g_sess.dumpTicket = RequestFrameDump();
 	if (noteAnsi && noteAnsi[0])
 		_snprintf_s(g_sess.noteAnsi, sizeof(g_sess.noteAnsi), _TRUNCATE, "%s", noteAnsi);
 
@@ -708,11 +718,16 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent)
 	ReleaseSRWLockExclusive(&g_lock);
 
 	if (!silent) {
-		RequestFrameDump(); // Capture baseline 1-frame dump at start
 		char msg[224]{};
+#ifdef MC_OFFLINE
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.english
+			? "-> ModernCore: recording for %us to ModernCore.log (offline)"
+			: "-> ModernCore: запись на %u сек в ModernCore.log (офлайн)", seconds);
+#else
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, g_cfg.english
 			? "{FF6EC7}<ModernCore> {FFFFFF}Deep debug started for {A8FFB0}%us {CCCCCC}(all FPS/Present/Sim/Flicker/CF/CL telemetry -> auto-upload)"
 			: "{FF6EC7}<ModernCore> {FFFFFF}Дебаг запущен на {A8FFB0}%u сек {CCCCCC}(FPS/Present/Sim/мерцание/CF/CL -> авто-отправка на сервер)", seconds);
+#endif
 		SendSampChatInfo(msg);
 		LogInfo("DebugSession: started for %us (note='%s')", seconds, noteAnsi ? noteAnsi : "");
 	}
@@ -729,7 +744,7 @@ void DebugSessionPollTick()
 {
 	const ULONGLONG now = GetTickCount64();
 	if (!g_debugSessionActive.load(std::memory_order_relaxed)) {
-		if (g_cfg.telemetry) {
+		if (AutoReportsEnabled()) {
 			static ULONGLONG s_nextAutoMs = 0;
 			if (s_nextAutoMs == 0) s_nextAutoMs = now + 180000ull;
 			else if (now >= s_nextAutoMs) {
@@ -745,6 +760,11 @@ void DebugSessionPollTick()
 
 	AcquireSRWLockExclusive(&g_lock);
 	if (g_debugSessionActive.load(std::memory_order_relaxed)) {
+		if (g_sess.silent && !AutoReportsEnabled()) {
+			g_debugSessionActive.store(false, std::memory_order_release);
+			ReleaseSRWLockExclusive(&g_lock);
+			return;
+		}
 		if ((now - g_sess.lastSecMs) >= 1000ull && g_sess.secCount < kMaxSeconds) {
 			g_sess.lastSecMs = now;
 			TelemetrySnapshot t{};
@@ -954,9 +974,11 @@ void DebugSessionRecordExecInfo(const DebugExecSnapshot &s)
 			}
 		}
 	}
+	if (armDumpNow) {
+		const uint32_t ticket = RequestFrameDump();
+		if (ticket) g_sess.dumpTicket = ticket;
+	}
 	ReleaseSRWLockExclusive(&g_lock);
-	if (armDumpNow)
-		RequestFrameDump();
 }
 
 void DebugSessionRecordClInvalidation(uint32_t frameSeq, const char *reason)

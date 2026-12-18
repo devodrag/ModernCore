@@ -31,18 +31,16 @@ void IssueReportNotifyDeviceReset();
 // Starts an async report (arms 1-frame dump, uploads text logs via WinHTTP; never captures screenshots).
 void IssueReportSubmitAsync(const char *descriptionAnsi);
 
-// Uploads a completed debug session file (customDumpPath) + text logs to the report server.
+// Manual sessions include attachments. Automatic sessions send only the summary.
 void IssueReportSubmitWithDumpAsync(const char *descriptionAnsi, const char *customDumpPath, bool silent = false);
 
 // Called on main/Sim thread (UiTick) to flush completed report status message to SA-MP chat safely.
 void IssueReportPollChatStatus();
 
-// Called from PassiveCrashVeh on unhandled crash: spawns a fresh OS thread (safe even on stack overflow)
-// to upload ModernCore_crash.log + ModernCore.log + modules.txt and waits briefly for completion.
+// With consent, send the crash trace and system information on a separate thread.
 void IssueReportNotifyCrashImmediate(const char *summary);
 
-// Called at startup after LogInit: if a previous crash left ModernCore_crash.pending behind,
-// uploads it asynchronously in the background (100% Loader-Lock safe).
+// Check for a pending crash report when the main device becomes ready.
 void IssueReportUploadPendingCrashAsync();
 
 // Uploads boot failure / L1 passive fallback / runtime degrade logs automatically (1-shot per session).

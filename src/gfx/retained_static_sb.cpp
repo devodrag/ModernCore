@@ -548,7 +548,7 @@ bool RetainedGpuRenderer::BuildCutoutStaticChunks(CompiledRigidBatch &b, const R
 	ExtractFrustumPlanesStatic(MulMat4Static(env.view, wideProj), widePlanes);
 
 	float hiZDCam = 0.0f;
-	const bool useCpuHiZ = g_cfg.hiZCulling && IsCpuHiZUsableFor(env, hiZDCam);
+	const bool useCpuHiZ = FrameConfig().hiZCulling && IsCpuHiZUsableFor(env, hiZDCam);
 
 	// Preserve back-to-front order (already sorted in b.directRefs[1] with sortOrder tie-break)
 	// so semi-transparent foliage edges blend over background trees instead of carving blue sky halos.

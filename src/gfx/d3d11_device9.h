@@ -21,6 +21,15 @@ constexpr UINT kMsgDeferUserWindow = WM_APP + 0x4D4u;
 
 class D11StateBlock9;
 
+inline void LimitProxyCaps(D3DCAPS9 &caps)
+{
+	caps.Caps2 |= D3DCAPS2_FULLSCREENGAMMA;
+	caps.MaxStreams = 4;
+	caps.MaxUserClipPlanes = 0;
+	caps.NumSimultaneousRTs = 1;
+	caps.MaxTextureBlendStages = 4;
+}
+
 class ProxyD3D11Device9 final : public IDirect3DDevice9 {
 public:
 	ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3DPRESENT_PARAMETERS &pp,
@@ -74,6 +83,7 @@ public:
 	HRESULT STDMETHODCALLTYPE SetDepthStencilSurface(IDirect3DSurface9 *ds) override;
 	HRESULT STDMETHODCALLTYPE GetDepthStencilSurface(IDirect3DSurface9 **pp) override;
 	HRESULT STDMETHODCALLTYPE BeginScene() override {
+		if (m_inScene.exchange(true, std::memory_order_relaxed)) return D3DERR_INVALIDCALL;
 		if (m_dbgBeginSceneQpc == 0) { LARGE_INTEGER li{}; QueryPerformanceCounter(&li); m_dbgBeginSceneQpc = li.QuadPart; }
 		SetSimCpuPhase(kSimPhaseScene);
 		return D3D_OK;
@@ -91,15 +101,15 @@ public:
 	HRESULT STDMETHODCALLTYPE GetLight(DWORD idx, D3DLIGHT9 *light) override;
 	HRESULT STDMETHODCALLTYPE LightEnable(DWORD idx, BOOL enable) override;
 	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD idx, BOOL *enable) override;
-	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, CONST float *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *p) override { if (p) memset(p, 0, 16); return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, CONST float *) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE state, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp) override;
 	HRESULT STDMETHODCALLTYPE BeginStateBlock() override;
 	HRESULT STDMETHODCALLTYPE EndStateBlock(IDirect3DStateBlock9 **pp) override;
-	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetClipStatus(CONST D3DCLIPSTATUS9 *) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9 *) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD stage, IDirect3DBaseTexture9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetTexture(DWORD stage, IDirect3DBaseTexture9 *tex) override;
 	HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD *val) override;
@@ -107,10 +117,10 @@ public:
 	HRESULT STDMETHODCALLTYPE GetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD *val) override;
 	HRESULT STDMETHODCALLTYPE SetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE type, DWORD val) override;
 	HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *n) override { if (n) *n = 1; return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, CONST PALETTEENTRY *) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY *) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE SetScissorRect(CONST RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE GetScissorRect(RECT *rc) override;
 	HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL) override { return D3D_OK; }
@@ -132,14 +142,20 @@ public:
 	HRESULT STDMETHODCALLTYPE GetVertexShader(IDirect3DVertexShader9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
-	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT, CONST int *, UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT, int *, UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT, CONST int *, UINT) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT, int *, UINT) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantB(UINT start, BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *vb, UINT off, UINT stride) override;
 	HRESULT STDMETHODCALLTYPE GetStreamSource(UINT stream, IDirect3DVertexBuffer9 **pp, UINT *off, UINT *stride) override;
-	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT, UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT, UINT *s) override { if (s) *s = 1; return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT stream, UINT freq) override {
+		return stream < 4u && freq == 1u ? D3D_OK : D3DERR_INVALIDCALL;
+	}
+	HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT stream, UINT *s) override {
+		if (stream >= 4u || !s) return D3DERR_INVALIDCALL;
+		*s = 1;
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9 *ib) override;
 	HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9 **pp) override;
 	HRESULT STDMETHODCALLTYPE CreatePixelShader(CONST DWORD *func, IDirect3DPixelShader9 **pp) override;
@@ -147,8 +163,8 @@ public:
 	HRESULT STDMETHODCALLTYPE GetPixelShader(IDirect3DPixelShader9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
-	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT, CONST int *, UINT) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT, int *, UINT) override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT, CONST int *, UINT) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT, int *, UINT) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantB(UINT start, CONST BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantB(UINT start, BOOL *data, UINT count) override;
 	HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT, CONST float *, CONST D3DRECTPATCH_INFO *) override { return D3D_OK; }
@@ -407,6 +423,7 @@ public:
 
 private:
 	HRESULT ResetLocked(D3DPRESENT_PARAMETERS *pPP);
+	HRESULT PresentLocked(LARGE_INTEGER tp0);
 
 	struct ApiLock {
 		CRITICAL_SECTION cs{};
@@ -429,7 +446,11 @@ private:
 		uint32_t                  a = 0, b = 0, c = 0, d = 0, e = 0;
 		uint8_t                   f0 = 0, f1 = 0;
 		std::vector<uint8_t>      data;
+		RawByteBuf                texData;
 	};
+	void SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
+	                         uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data,
+	                         uint32_t rowPitch, uint32_t bytes, uint8_t flags, RawByteBuf *queued);
 	void DrainAsyncUploads();
 	void DiscardAsyncUploads();
 
@@ -554,8 +575,8 @@ private:
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
-	ResetDispatch             m_resetDispatch{}; // [SimThread]
-	uint32_t                  m_endSceneInternalSeq = 0, m_presentInternalSeq = 0;
+	DeviceDispatch            m_resetDispatch{}, m_presentDispatch{}, m_endSceneDispatch{}; // [SimThread]
+	std::atomic<bool>         m_inScene{ false };
 	RetainedCallbackFn        m_retainedFlushFn        = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfTransFn = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfLitFn   = nullptr;

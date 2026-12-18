@@ -23,6 +23,11 @@ char g_statePath[MAX_PATH]   = {};
 char g_crashPath[MAX_PATH]   = {};
 char g_pendingPath[MAX_PATH] = {};
 std::atomic<uint32_t> g_maxFpsAtomic{ 0u };
+std::atomic<bool> g_autoReports{ false };
+std::atomic<uint32_t> g_configRevision{ 0 };
+std::atomic<Config> g_published{ Config{} };
+Config g_beforeComparison{};
+bool g_comparing = false;
 
 uint32_t DetectDefaultSimHz()
 {
@@ -41,6 +46,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 	if (hf == INVALID_HANDLE_VALUE)
 		return;
 
+	const Config &saved = g_comparing ? g_beforeComparison : g_cfg;
 	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
 	char buf[8192]{};
 	int n = 0;
@@ -99,7 +105,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Passive RawInput mouse observer for 0ms camera rotation and zero-loss +C clicks\r\n"
 			"RawInput1000Hz=%u\r\n"
 			"\r\n"
-			"; True-3D GPU Reprojection: 0.0ms RawInput camera + GPU Sub-Tick motion for vehicles/peds (1 = on [default], 0 = 1:1 SimHz; /mc cam)\r\n"
+			"; True-3D GPU Reprojection: 0.0ms RawInput camera + GPU Sub-Tick motion for vehicles/peds (1 = on [default], 0 = off, /mc cam)\r\n"
 			"CameraInterp=%u\r\n"
 			"\r\n"
 			"; GPU-instanced SA-MP 3D text labels & nametags + parallel LOS checks (Level L5)\r\n"
@@ -147,9 +153,8 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Write diagnostic log to ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"\r\n"
-			"; Telemetry & auto-diagnostics (1 = on [default], 0 = completely off)\r\n"
-			"; Sends ONLY performance metrics, FPS stats & crash logs to fix bugs faster.\r\n"
-			"; No passwords, nicknames, tokens or personal data are ever collected or stored.\r\n"
+			"; Automatic HTTPS reports are off by default. Set 1 to send performance metrics and crash diagnostics.\r\n"
+			"; Manual /mc debug includes the INI, logs and loaded modules. Offline builds only save locally.\r\n"
 			"Telemetry=%u\r\n"
 			"\r\n"
 			"; Language: 0 = Russian (default), 1 = English, 2 = Chinese\r\n"
@@ -161,19 +166,19 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
-			g_cfg.fontAtlas ? 1u : 0u,
+			saved.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
 			g_cfg.mouseMoveThrottle ? 1u : 0u,
-			g_cfg.retainedStatic ? 1u : 0u,
-			g_cfg.retainedDynamic ? 1u : 0u,
-			g_cfg.retainedIm3D ? 1u : 0u,
-			g_cfg.hiZCulling ? 1u : 0u,
+			saved.retainedStatic ? 1u : 0u,
+			saved.retainedDynamic ? 1u : 0u,
+			saved.retainedIm3D ? 1u : 0u,
+			saved.hiZCulling ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
-			g_cfg.decoupledTick ? 1u : 0u,
+			saved.decoupledTick ? 1u : 0u,
 			g_cfg.rawInput1000Hz ? 1u : 0u,
-			g_cfg.cameraInterp ? 1u : 0u,
-			g_cfg.worldTextGpu ? 1u : 0u,
+			saved.cameraInterp ? 1u : 0u,
+			saved.worldTextGpu ? 1u : 0u,
 			g_cfg.refPoolFix ? 1u : 0u,
 			g_cfg.staticShadowCache ? 1u : 0u,
 			g_cfg.occlusionOff ? 1u : 0u,
@@ -244,7 +249,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Пассивный RawInput (1000-8000 Гц): мгновенный отклик камеры и защита коротких кликов для +C\r\n"
 			"RawInput1000Hz=%u\r\n"
 			"\r\n"
-			"; Честная GPU-перерисовка 3D: 0.0ms RawInput камера + плавное движение машин и педов (1 = вкл [по умолчанию], 0 = 1:1 SimHz; /mc cam)\r\n"
+			"; Честная GPU-перерисовка 3D: 0.0ms RawInput камера + плавное движение машин и педов (1 = вкл [по умолчанию], 0 = выкл, /mc cam)\r\n"
 			"CameraInterp=%u\r\n"
 			"\r\n"
 			"; GPU-репроекция 3D-текстов и ников SA-MP на 1000+ Гц + многопоточный LOS (уровень L5)\r\n"
@@ -292,9 +297,8 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Писать подробный лог работы в ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"\r\n"
-			"; Телеметрия и авто-диагностика (1 = вкл [по умолчанию], 0 = полностью выкл)\r\n"
-			"; На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги.\r\n"
-			"; Никакие пароли, ники, токены и личные данные не собираются и не хранятся.\r\n"
+			"; Автоотчёты по HTTPS по умолчанию отключены. 1 отправляет метрики производительности и диагностику сбоев.\r\n"
+			"; Ручная команда /mc debug включает INI, журналы и список модулей. Офлайн-сборка сохраняет отчёт локально.\r\n"
 			"Telemetry=%u\r\n"
 			"\r\n"
 			"; Язык интерфейса: 0 = Русский (по умолчанию), 1 = English, 2 = 中文\r\n"
@@ -306,19 +310,19 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
-			g_cfg.fontAtlas ? 1u : 0u,
+			saved.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
 			g_cfg.mouseMoveThrottle ? 1u : 0u,
-			g_cfg.retainedStatic ? 1u : 0u,
-			g_cfg.retainedDynamic ? 1u : 0u,
-			g_cfg.retainedIm3D ? 1u : 0u,
-			g_cfg.hiZCulling ? 1u : 0u,
+			saved.retainedStatic ? 1u : 0u,
+			saved.retainedDynamic ? 1u : 0u,
+			saved.retainedIm3D ? 1u : 0u,
+			saved.hiZCulling ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
-			g_cfg.decoupledTick ? 1u : 0u,
+			saved.decoupledTick ? 1u : 0u,
 			g_cfg.rawInput1000Hz ? 1u : 0u,
-			g_cfg.cameraInterp ? 1u : 0u,
-			g_cfg.worldTextGpu ? 1u : 0u,
+			saved.cameraInterp ? 1u : 0u,
+			saved.worldTextGpu ? 1u : 0u,
 			g_cfg.refPoolFix ? 1u : 0u,
 			g_cfg.staticShadowCache ? 1u : 0u,
 			g_cfg.occlusionOff ? 1u : 0u,
@@ -418,6 +422,7 @@ const char *PendingCrashPath() { return g_pendingPath; }
 
 void LoadConfig()
 {
+	g_comparing = false;
 	const uint32_t defaultSimHz = DetectDefaultSimHz();
 	g_cfg.simHz = defaultSimHz;
 	WriteIniUtf8(true);
@@ -455,17 +460,16 @@ void LoadConfig()
 		g_cfg.hudToggleVk = ParseKeyNameToVk(keyBuf);
 		FormatVkName(g_cfg.hudToggleVk, g_cfg.hudToggleKeyName, sizeof(g_cfg.hudToggleKeyName));
 	}
-	g_cfg.maxFps            = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "MaxFps", 0, g_iniPath));
-	g_cfg.simHz             = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "SimHz", static_cast<int>(defaultSimHz), g_iniPath));
-	{
-		const int pedVal = GetPrivateProfileIntA("ModernCore", "PedTick", -1, g_iniPath);
-		if (pedVal >= 0) {
-			g_cfg.pedTickHz = static_cast<uint32_t>(pedVal);
-		} else {
-			const int oldCbug = GetPrivateProfileIntA("ModernCore", "CbugTicks", 0, g_iniPath);
-			g_cfg.pedTickHz = (oldCbug >= 20 && oldCbug <= 1000) ? static_cast<uint32_t>(oldCbug) : 100u;
-		}
-	}
+	auto readRate = [](const char *name, uint32_t minimum, uint32_t maximum, uint32_t fallback) -> uint32_t {
+		char text[32]{};
+		unsigned long value = 0;
+		const DWORD n = GetPrivateProfileStringA("ModernCore", name, "", text, sizeof(text), g_iniPath);
+		return n < sizeof(text) - 1 && ParseRate(text, minimum, maximum, value) ? value : fallback;
+	};
+	g_cfg.maxFps = readRate("MaxFps", 10, 10000, 0);
+	g_cfg.simHz = readRate("SimHz", 20, 1000, defaultSimHz);
+	const uint32_t legacyTick = readRate("CbugTicks", 20, 1000, 100);
+	g_cfg.pedTickHz = readRate("PedTick", 20, 1000, legacyTick ? legacyTick : 100u);
 	{
 		char sfBuf[32]{};
 		GetPrivateProfileStringA("ModernCore", "ServerFps", "0", sfBuf, sizeof(sfBuf), g_iniPath);
@@ -476,8 +480,11 @@ void LoadConfig()
 	}
 	g_cfg.autoDumpFrame     = static_cast<uint32_t>(GetPrivateProfileIntA("ModernCore", "AutoDumpFrame", 0, g_iniPath));
 	g_cfg.logEnabled        = getBool("LogEnabled", 1);
-	g_cfg.autoHitchReport   = getBool("AutoHitchReport", 1);
-	g_cfg.telemetry         = getBool("Telemetry", g_cfg.autoHitchReport ? 1 : 0);
+	// A malformed setting must never opt the user into automatic uploads.
+	char legacyConsent[16]{}, consent[16]{};
+	GetPrivateProfileStringA("ModernCore", "AutoHitchReport", "0", legacyConsent, sizeof(legacyConsent), g_iniPath);
+	GetPrivateProfileStringA("ModernCore", "Telemetry", legacyConsent, consent, sizeof(consent), g_iniPath);
+	g_cfg.telemetry = !strcmp(consent, "1");
 	g_cfg.autoHitchReport   = g_cfg.telemetry;
 	g_cfg.english           = getBool("English", 0);
 	{
@@ -549,35 +556,97 @@ void LoadConfig()
 		g_cfg.pedTickHz = 100u;
 	g_maxFpsAtomic.store(g_cfg.maxFps, std::memory_order_relaxed);
 
+	PublishConfig();
 	// Auto-repair INI files whose comments are corrupted, need schema migration, or need RU<->EN rewrite.
 	if (migrated || IniNeedsRewrite(g_cfg.language != 0u))
 		WriteIniUtf8(false);
 }
 
+void PublishConfig()
+{
+#ifndef MC_OFFLINE
+	g_autoReports.store(g_cfg.enabled && g_cfg.telemetry, std::memory_order_release);
+#endif
+	g_published.store(g_cfg, std::memory_order_release);
+	g_configRevision.fetch_add(1, std::memory_order_release);
+}
+
+bool AutoReportsEnabled()
+{
+	return g_autoReports.load(std::memory_order_acquire);
+}
+
+Config ReadPublishedConfig()
+{
+	return g_published.load(std::memory_order_acquire);
+}
+
+void RefreshRenderConfig()
+{
+	static thread_local Config current{};
+	static thread_local uint32_t revision = 0;
+	const uint32_t next = g_configRevision.load(std::memory_order_acquire);
+	if (revision != next || !g_frameConfig) {
+		current = ReadPublishedConfig();
+		revision = next;
+		g_frameConfig = &current;
+	}
+}
+
+void BeginLiveComparison()
+{
+	if (!g_comparing) g_beforeComparison = g_cfg;
+	g_comparing = true;
+}
+
+void CommitCameraSetting()
+{
+	if (g_comparing) g_beforeComparison.cameraInterp = g_cfg.cameraInterp;
+}
+
+bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, unsigned long &out)
+{
+	if (!text) return false;
+	while (*text == ' ' || *text == '\t') ++text;
+	if (*text < '0' || *text > '9') return false;
+	char *end = nullptr;
+	const unsigned long value = strtoul(text, &end, 10);
+	while (*end == ' ' || *end == '\t') ++end;
+	if (*end || (value && (value < minimum || value > maximum))) return false;
+	out = value;
+	return true;
+}
+
 uint32_t GetMaxFps()
 {
+	if (g_frameConfig) return g_frameConfig->maxFps;
 	return g_maxFpsAtomic.load(std::memory_order_relaxed);
 }
 
 void SetMaxFps(uint32_t fps, bool persistToIni)
 {
+	if (fps && (fps < 10u || fps > 10000u)) return;
 	g_cfg.maxFps = fps;
 	g_maxFpsAtomic.store(fps, std::memory_order_relaxed);
+	PublishConfig();
 	if (persistToIni)
 		WriteIniUtf8(false);
 }
 
 void SaveConfig()
 {
+	PublishConfig();
 	WriteIniUtf8(false);
 }
 
 void ResetConfigDefaults()
 {
-	const bool prevLog = g_cfg.logEnabled;
+	const bool prevLog = g_cfg.logEnabled, prevTelemetry = g_cfg.telemetry;
+	g_comparing = false;
 	g_cfg = Config{};
 	g_cfg.simHz = DetectDefaultSimHz();
 	g_cfg.logEnabled = prevLog;
+	g_cfg.telemetry = g_cfg.autoHitchReport = prevTelemetry;
 	g_maxFpsAtomic.store(g_cfg.maxFps, std::memory_order_relaxed);
 	SaveConfig();
 }
@@ -636,7 +705,7 @@ void FormatVkName(uint32_t vk, char *out, size_t cap)
 		_snprintf_s(out, cap, _TRUNCATE, "F%u", static_cast<unsigned>(vk - VK_F1 + 1u));
 		return;
 	}
-	if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+	if ((vk >= 'A' && vk <= 'Z') || (vk >= '1' && vk <= '9')) {
 		_snprintf_s(out, cap, _TRUNCATE, "%c", static_cast<char>(vk));
 		return;
 	}

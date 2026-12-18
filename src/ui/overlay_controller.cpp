@@ -364,7 +364,7 @@ void BeginEditRow(int32_t row)
 
 bool IsBindableMenuVk(uint32_t vk)
 {
-	if ((vk >= VK_F1 && vk <= VK_F24 && vk != VK_F9) ||
+	if ((vk >= VK_F1 && vk <= VK_F24) ||
 	    (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') ||
 	    (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9))
 		return true;
@@ -648,7 +648,6 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 			}
 			return true;
 		}
-		if (wp == VK_F9) return true;
 		if (g_cfg.hudToggleVk != 0u && wp == static_cast<WPARAM>(g_cfg.hudToggleVk) && !(lp & (1 << 29))) {
 			if (!(lp & (1 << 30)) && (now - g_lastToggleMs) >= 180u) {
 				SetMenuOpen(!open);
@@ -730,7 +729,6 @@ bool HandleMenuKeyMsg(UINT msg, WPARAM wp, LPARAM lp)
 	}
 
 	if (msg == WM_KEYUP || msg == WM_SYSKEYUP) {
-		if (wp == VK_F9) return true;
 		if (g_cfg.hudToggleVk != 0u && wp == static_cast<WPARAM>(g_cfg.hudToggleVk) && !(lp & (1 << 29)))
 			return true;
 		// Always pass other key-ups through so held movement keys (WASD) never stick!

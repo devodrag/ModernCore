@@ -5,6 +5,7 @@
 #include "d3d11_gamma.h"
 #include "presenter_pace_policy.h"
 #include "present_fps_accounting.h"
+#include "frame_percentiles.h"
 #include "texture_device_loss.h"
 #include "slot_events.h"
 #include "readback_staging.h"
@@ -29,7 +30,6 @@ public:
 	static constexpr UINT kSwapBufferCount = 8u; // Aligned with dynamic MaxFrameLatency(8): eliminates WAS_STILL_DRAWING
 	static constexpr int kGpuQuerySlots = 3;
 	static constexpr int kGpuPaceSlots  = 4; // Adaptive 1-4 in-flight GPU pace fence slots (< kSwapBufferCount=8)
-	static constexpr int kFpsRingSize   = 512;
 	using SyncTaskFn      = void (*)(void *user, ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	using LiveViewFn      = bool (*)(D3DMATRIX &outView, float &outSubTickAlpha, float &outProjScale, float &outRadarDYaw, int64_t nowQpc, uint64_t frameId);
 	using OverlayRenderFn = void (*)(ID3D11Device *dev, ID3D11DeviceContext *ctx,
@@ -385,9 +385,7 @@ private:
 	uint32_t                  m_prevHitchFull              = 0;
 	uint32_t                  m_prevHitchNoow              = 0;
 	uint32_t                  m_prevHitchFnt               = 0;
-	float                     m_frameDtMs[kFpsRingSize]    = {};
-	uint32_t                  m_frameDtHead                = 0;
-	uint32_t                  m_frameDtCount               = 0;
+	FramePercentiles          m_frameTimes{};
 	float                     m_fps1PctLow                 = 0.0f;
 	float                     m_fps01PctLow                = 0.0f;
 };

@@ -269,7 +269,7 @@ bool Camera1000Hz::Install()
 		m_cacheGen.fetch_add(1u, std::memory_order_release);
 		return false;
 	}
-	if (!g_cfg.rawInput1000Hz || !IsGta10US() ||
+	if (!FrameConfig().rawInput1000Hz || !IsGta10US() ||
 	    SentinelLevel() < DegradeLevel::kL4UniversalUltra) {
 		return false;
 	}
@@ -454,7 +454,7 @@ void Camera1000Hz::OnPadUpdateMouse()
 
 void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, int64_t simPeriodQpc)
 {
-	if (!g_cfg.cameraInterp) {
+	if (!FrameConfig().cameraInterp) {
 		m_worldHandoff = {};
 		m_hasPrev = m_lastAllowed = false; m_emaPeriodQpc = m_prevSpanQpc = m_prevPublishQpc = m_interpOriginQpc = 0;
 		m_nomLockStreak = m_slowStreak = 0;
@@ -822,7 +822,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	const int64_t rtDtQpc = (m_rtLastEvalQpc > 0 && nowQpc > m_rtLastEvalQpc) ? (nowQpc - m_rtLastEvalQpc) : 0;
 	m_rtLastEvalQpc = nowQpc; m_rtLastSnapped = false;
 	ResetRtLocalAim();
-	if (!g_cfg.cameraInterp)
+	if (!FrameConfig().cameraInterp)
 		return false;
 
 	const uint32_t gen = m_cacheGen.load(std::memory_order_acquire);
@@ -877,7 +877,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 
 	int32_t liveDx = 0, liveDy = 0; float liveDxF = 0.0f, liveDyF = 0.0f, liveDYaw = 0.0f, liveDPitch = 0.0f;
 	const bool cMouseIgn = useSub ? sub.mouseIgnored : s.mouseIgnored;
-	const bool rawLiveOk = g_cfg.rawInput1000Hz && !cMouseIgn && !m_uiCursorActive.load(std::memory_order_relaxed) && RawInputThread::Instance().IsRunning() && !RawInputThread::Instance().IsAnyCursorVisible();
+	const bool rawLiveOk = FrameConfig().rawInput1000Hz && !cMouseIgn && !m_uiCursorActive.load(std::memory_order_relaxed) && RawInputThread::Instance().IsRunning() && !RawInputThread::Instance().IsAnyCursorVisible();
 	if (rawLiveOk && (cMGain > 1e-4f || cMGainP > 1e-4f || (useSub && sub.tr.active))) {
 		float fRawX = 0.0f, fRawY = 0.0f;
 		RawInputThread::Instance().ReadTotalRawSmooth(nowQpc, rtDtQpc, (useSub && sub.tr.active) || s.snapped, fRawX, fRawY);

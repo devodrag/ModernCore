@@ -292,7 +292,7 @@ void DebugSessionRecordPresentDetail(uint32_t syncInterval, uint32_t flags, floa
 	else                   g_presTearOff.fetch_add(1u, std::memory_order_relaxed);
 	// The tearing flag is windowed-only. Alt+Tab and cap changes can occur mid-capture.
 	const uint32_t cap = GetMaxFps();
-	if (!exclusive && g_cfg.allowTearing && (cap == 0u || cap > refreshHz))
+	if (!exclusive && FrameConfig().allowTearing && (cap == 0u || cap > refreshHz))
 		g_presTearEligible.fetch_add(1u, std::memory_order_relaxed);
 	const uint32_t bi = (presMs < 0.5f) ? 0u : (presMs < 2.0f) ? 1u : (presMs < 6.0f) ? 2u
 	                  : (presMs < 12.0f) ? 3u : (presMs < 20.0f) ? 4u : 5u;
@@ -933,7 +933,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 		const uint64_t s0 = g_presSync0.load(std::memory_order_relaxed), s1 = g_presSync1.load(std::memory_order_relaxed);
 		const uint64_t tOn = g_presTearOn.load(std::memory_order_relaxed), tOff = g_presTearOff.load(std::memory_order_relaxed);
 		uint32_t effSim = 0u, presStride = 0u;
-		ComputeSimPacing(g_cfg.simHz, GetMaxFps(), effSim, presStride);
+		ComputeSimPacing(FrameConfig().simHz, GetMaxFps(), effSim, presStride);
 		const uint32_t pdMin = g_paceDepthMin.load(std::memory_order_relaxed);
 		const uint32_t pdMax = g_paceDepthMax.load(std::memory_order_relaxed);
 		const uint32_t pdLast = g_paceDepthLast.load(std::memory_order_relaxed);
@@ -951,7 +951,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 		out += line;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  Pacing: cfgSim=%u cap=%u effSim=%u stride=%u interp=%d | GpuPaceDepth(min/max/last)=%u/%u/%u\n",
-		            g_cfg.simHz, GetMaxFps(), effSim, presStride, IsSubTickInterpActive() ? 1 : 0,
+		            FrameConfig().simHz, GetMaxFps(), effSim, presStride, IsSubTickInterpActive() ? 1 : 0,
 		            (pdMin <= 16u) ? pdMin : 0u, pdMax, pdLast);
 		out += line;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
@@ -977,7 +977,7 @@ void DebugSessionExtraAppendReport(std::string &out)
 		            static_cast<unsigned long long>(g_visFogEn.load(std::memory_order_relaxed)),
 		            static_cast<unsigned long long>(g_visFogOff.load(std::memory_order_relaxed)),
 		            g_visFogTmMask.load(std::memory_order_relaxed), g_visFogVmMask.load(std::memory_order_relaxed),
-		            fs, fe, g_visFogCol.load(std::memory_order_relaxed), g_cfg.shaderFog ? 1 : 0);
+		            fs, fe, g_visFogCol.load(std::memory_order_relaxed), FrameConfig().shaderFog ? 1 : 0);
 		out += line;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
 		            "  Shaders: FFP=%llu SM1/2=%llu SM3=%llu | MsaaAT=%llu StencilEn(radar)=%llu BlitGamma=%llu\n",

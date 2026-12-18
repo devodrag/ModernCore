@@ -208,7 +208,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	auto flushSimDynPrimBatch = [&]() { FlushSimDynPrimBatch(passDrawCnt); };
 
 	const uint32_t hudCnt = mtInfo.hudSpanCount;
-	const bool wantSimHudCap = (!isReplay && !keepReplay && !m_prepSkipDraw && effectiveMainRtv != nullptr && hudCnt > 0u && g_cfg.decoupledTick && g_cfg.cameraInterp);
+	const bool wantSimHudCap = (!isReplay && !keepReplay && !m_prepSkipDraw && effectiveMainRtv != nullptr && hudCnt > 0u && FrameConfig().decoupledTick && FrameConfig().cameraInterp);
 	const bool simHudSplit = (!isReplay && !keepReplay && !wantSimHudCap && hudCnt > 0u);
 	bool spanCached[2] = {}, spanCapture[2] = {};
 	bool anyRepHudCache = false, anyRepHudCapture = false;
@@ -943,12 +943,12 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			break;
 		}
 		if (m_recordingReplayCl && m_clAbort) break;
-		if (!m_prepSkipDraw && g_cfg.ambientOcclusion > 0u && mtInfo.has3dAoWorld && cmdOff == mtInfo.last3dAoCmdOff && m_curRtv == effectiveMainRtv && m_curDsSrv) {
+		if (!m_prepSkipDraw && FrameConfig().ambientOcclusion > 0u && mtInfo.has3dAoWorld && cmdOff == mtInfo.last3dAoCmdOff && m_curRtv == effectiveMainRtv && m_curDsSrv) {
 			flushSimDynPrimBatch(); mainCopiedToSrc = false;
 			if (m_gpuProfActive) SwitchGpuProfBucket(GpuProfBucket::Off);
 			bool hbaoUsed = false, hbaoAbort = false;
 			m_hbao.Apply(m_ctx, m_curRtv, m_curDsv, m_curDsSrv, m_vp, m_curRtW, m_curRtH, mtInfo.last3dProj,
-			             liveViewOverride ? m_replayProjScale : 1.0f, g_cfg.ambientOcclusion, mtInfo.last3dFogEnd,
+			             liveViewOverride ? m_replayProjScale : 1.0f, FrameConfig().ambientOcclusion, mtInfo.last3dFogEnd,
 			             m_recordingReplayCl, m_recordingReplayCl ? &hbaoUsed : nullptr,
 			             m_recordingReplayCl ? &hbaoAbort : nullptr, dumping && !isReplay);
 			if (m_recordingReplayCl) {

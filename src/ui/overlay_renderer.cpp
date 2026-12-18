@@ -640,9 +640,9 @@ void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, b
 			if (n > 0) pos += n;
 		}
 		if (pos < static_cast<int>(sizeof(m_hudLine) - 1)) {
-			if (g_cfg.hudToggleVk != 0u) {
+			if (FrameConfig().hudToggleVk != 0u) {
 				_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
-				            "  L%u  TG: @SOFTIK_INQUISITOR | %s", t.level, g_cfg.hudToggleKeyName);
+				            "  L%u  TG: @SOFTIK_INQUISITOR | %s", t.level, FrameConfig().hudToggleKeyName);
 			} else {
 				_snprintf_s(m_hudLine + pos, sizeof(m_hudLine) - static_cast<size_t>(pos), _TRUNCATE,
 				            "  L%u  TG: @SOFTIK_INQUISITOR", t.level);
@@ -650,12 +650,10 @@ void NativeUiRenderer::RenderHud(UINT sw, UINT sh, const TelemetrySnapshot &t, b
 		}
 
 		if (debugHud) {
-			float low1 = (t.fps1PctLow > 0.0f) ? t.fps1PctLow : fps;
-			if (low1 > fps && fps > 0.0f) low1 = fps;
-			float low01 = (t.fps01PctLow > 0.0f) ? t.fps01PctLow : low1;
-			if (low01 > low1 && low1 > 0.0f) low01 = low1;
+			char low01[16] = "--";
+			if (t.fps01PctLow > 0.0f) _snprintf_s(low01, sizeof(low01), _TRUNCATE, "%.0f", t.fps01PctLow);
 			_snprintf_s(m_hudDbgLine1, sizeof(m_hudDbgLine1), _TRUNCATE,
-			            "0.1%% LOW %.0f  SIM %.1fMS  RT %.1fMS  HIZ %.0f%%  DRW R:%u S:%u I:%u P:%u T:%u",
+			            "0.1%% LOW %s  SIM %.1fMS  RT %.1fMS  HIZ %.0f%%  DRW R:%u S:%u I:%u P:%u T:%u",
 			            low01, t.simMs, t.renderMs, t.hiZCullPct,
 			            t.drawsRigid, t.drawsSkin, t.drawsIm3D, t.drawsPass, t.drawsWorldText);
 			const auto &d = Diag();

@@ -38,13 +38,24 @@ struct Config {
 	int32_t  serverFps            = 0;     // INI-only SA-MP DrunkLevel FPS reporter: 0 = SimHz (vanilla) [default], -1 = real RenderFPS (<=250), 1..10000 = custom FPS
 	uint32_t autoDumpFrame        = 0;     // optional INI developer key: auto-trigger 1-frame dump at frame N
 	bool     logEnabled           = true;
-	bool     telemetry            = true;  // Anonymous crashes, FPS & 3-min background diagnostics (0 = completely off)
-	bool     autoHitchReport      = true;
+	bool     telemetry            = false; // Automatic diagnostics require opt-in.
+	bool     autoHitchReport      = false;
 	bool     english              = false; // legacy mirror of language == 1
 	uint8_t  language             = 0u;    // 0 = Russian (default), 1 = English, 2 = Chinese
 };
 
 extern Config g_cfg;
+
+// The simulation thread owns g_cfg. The presenter pins a published copy for each work item.
+inline thread_local const Config *g_frameConfig = nullptr;
+inline const Config &FrameConfig() { return g_frameConfig ? *g_frameConfig : g_cfg; }
+void PublishConfig();
+void RefreshRenderConfig();
+Config ReadPublishedConfig();
+bool AutoReportsEnabled();
+void BeginLiveComparison();
+void CommitCameraSetting();
+bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, unsigned long &out);
 
 void InitPaths(void *hModule);
 const char *PluginDir();
@@ -68,10 +79,10 @@ void FormatVkName(uint32_t vk, char *out, size_t cap);
 // (CameraInterp enabled, SimHz > 0, and Render FPS cap is uncapped or above SimHz).
 inline bool IsSubTickInterpActive()
 {
-	if (!g_cfg.cameraInterp || g_cfg.simHz == 0u)
+	if (!FrameConfig().cameraInterp || FrameConfig().simHz == 0u)
 		return false;
 	const uint32_t cap = GetMaxFps();
-	return (cap == 0u || cap > g_cfg.simHz);
+	return (cap == 0u || cap > FrameConfig().simHz);
 }
 
 // Resolves Sim-to-Render pacing:

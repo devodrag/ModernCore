@@ -215,7 +215,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle)
 
 	D3DMATRIX liveView{};
 	float subTickAlpha = 1.0f, projScale = 1.0f, radarDYaw = 0.0f;
-	const bool hasLive = g_cfg.cameraInterp && m_liveViewFn &&
+	const bool hasLive = FrameConfig().cameraInterp && m_liveViewFn &&
 	                     m_liveViewFn(liveView, subTickAlpha, projScale, radarDYaw, replaySchedule.lastEvalQpc, m_replayFrameId);
 	if (!hasLive) {
 		DebugSessionRecordReplaySkip(4u);
@@ -290,7 +290,7 @@ HRESULT D3D11Presenter::PresentSwapChain(UINT flags, bool fromReplay, bool recor
 	}
 
 	const bool isFsPres = m_isExclusiveFs.load(std::memory_order_acquire);
-	const UINT syncInt = (isFsPres && !g_cfg.allowTearing) ? 1u : 0u;
+	const UINT syncInt = (isFsPres && !FrameConfig().allowTearing) ? 1u : 0u;
 	LARGE_INTEGER tp0{}, tp1{};
 	QueryPerformanceCounter(&tp0);
 	m_inPresent.store(true, std::memory_order_release);
@@ -425,10 +425,8 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 	const int64_t submittedInterval = m_presentFps.Record(result, nowQpc);
 	if (submittedInterval > 0) {
 		const float dtMs = static_cast<float>(static_cast<double>(submittedInterval) * m_qpcToMs);
+		m_frameTimes.Record(dtMs, m_cachedFocused);
 		if (dtMs > 0.01f && dtMs < 500.0f) {
-			m_frameDtMs[m_frameDtHead] = dtMs;
-			m_frameDtHead = (m_frameDtHead + 1u) % kFpsRingSize;
-			if (m_frameDtCount < kFpsRingSize) ++m_frameDtCount;
 			if (m_cachedFocused) {
 				const uint32_t t = static_cast<uint32_t>(dtMs * 10.0f);
 				uint32_t prev = m_maxDtTenthMs.load(std::memory_order_relaxed);
@@ -506,18 +504,8 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		}
 		m_emaPresentMs.store(m_localEmaPresMs, std::memory_order_relaxed);
 		m_emaRepExecMs.store(m_localEmaRepMs, std::memory_order_relaxed);
-		if (m_presentFps.submitted != 0u && m_frameDtCount >= 16u) {
-			float sorted[kFpsRingSize];
-			memcpy(sorted, m_frameDtMs, m_frameDtCount * sizeof(float));
-			std::sort(sorted, sorted + m_frameDtCount);
-			const uint32_t idx1  = (std::min)(m_frameDtCount - 1u, (m_frameDtCount * 99u) / 100u);
-			const uint32_t idx01 = (std::min)(m_frameDtCount - 1u, (m_frameDtCount * 999u) / 1000u);
-			m_fps1PctLow  = (sorted[idx1]  > 0.01f) ? (1000.0f / sorted[idx1])  : fps;
-			m_fps01PctLow = (sorted[idx01] > 0.01f) ? (1000.0f / sorted[idx01]) : fps;
-		} else {
-			m_fps1PctLow  = fps;
-			m_fps01PctLow = fps;
-		}
+		if (!m_cachedFocused || !m_presentFps.submitted) m_frameTimes.Record(0.0f, false);
+		m_frameTimes.Read(m_fps1PctLow, m_fps01PctLow);
 		const uint32_t curCap = GetMaxFps();
 		TelemetrySetRenderMetrics(fps, m_fps1PctLow, m_fps01PctLow, frameExecMs, m_lastGpuMs);
 		UpdateDynamicMaxFrameLatency(curCap, fps);
@@ -527,17 +515,17 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		vs.nowMs          = GetTickCount64();
 		vs.monHz          = m_displayRefreshHz;
 		vs.capFps         = curCap;
-		vs.effCfgSimHz    = (g_cfg.cameraInterp || (curCap > 0u && g_cfg.simHz > curCap)) ? g_cfg.simHz : 0u;
+		vs.effCfgSimHz    = (FrameConfig().cameraInterp || (curCap > 0u && FrameConfig().simHz > curCap)) ? FrameConfig().simHz : 0u;
 		vs.renderFps      = fps;
 		vs.emaPresMs      = m_localEmaPresMs;
 		vs.emaPaceWaitMs  = m_localEmaPaceWaitMs;
 		vs.lastGpuMs      = m_lastGpuMs;
 		vs.focused        = m_cachedFocused;
-		vs.allowTearing   = g_cfg.allowTearing;
+		vs.allowTearing   = FrameConfig().allowTearing;
 		vs.swapHasTearing = m_swapChainHasTearing;
 		vs.isUserWindowed = m_userWindowed.load(std::memory_order_relaxed);
 		vs.isVirtualGpu          = IsVirtualGpu();
-		vs.cameraInterp          = g_cfg.cameraInterp;
+		vs.cameraInterp          = FrameConfig().cameraInterp;
 		vs.externalOverlayActive = m_fseOverlayActive.load(std::memory_order_acquire) || m_fseExternalDrop.load(std::memory_order_acquire);
 		const VsyncRecoverAction vAct = m_vsyncRecover.Evaluate(vs);
 		if (vAct == VsyncRecoverAction::kRefreshSwapChain) {
@@ -702,7 +690,7 @@ void D3D11Presenter::DrainStaticTexUploads(int64_t budgetQpc, bool interleaveRep
 			QueryPerformanceCounter(&now);
 			if (now.QuadPart - t0.QuadPart >= budgetQpc)
 				return;
-		} else if (interleaveReplay && m_replaySlot >= 0 && m_cachedFocused && g_cfg.decoupledTick &&
+		} else if (interleaveReplay && m_replaySlot >= 0 && m_cachedFocused && FrameConfig().decoupledTick &&
 		           SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
 		           !m_deviceRemoved.load(std::memory_order_acquire) && m_lastPresentQpc > 0) {
 			// Even during full pre-frame drain of a large texture burst, keep presenting live Replay frames
@@ -841,7 +829,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	const bool focused = m_focusState.IsEffectiveFocused(
 		IsWindowVisible(m_hwnd) != FALSE, IsIconic(m_hwnd) != FALSE, GetForegroundWindow() == m_hwnd);
 	if (const uint8_t vReq = m_vsyncRecoverReq.exchange(0u, std::memory_order_acq_rel);
-	    vReq != 0u && focused && g_cfg.allowTearing && !m_userWindowed.load(std::memory_order_acquire) &&
+	    vReq != 0u && focused && FrameConfig().allowTearing && !m_userWindowed.load(std::memory_order_acquire) &&
 	    !m_fseOverlayActive.load(std::memory_order_acquire) && !m_fseExternalDrop.load(std::memory_order_acquire)) {
 		if (vReq >= 2u) {
 			if (RecreateSwapChainMain()) forceCheck = true;
@@ -869,7 +857,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				}
 			}
 			ResizeSwapChain(m_swapW, m_swapH, true);
-			if (!g_cfg.exclusiveFullscreen || g_cfg.borderless) {
+			if (!FrameConfig().exclusiveFullscreen || FrameConfig().borderless) {
 				m_fseSyncDue.store(false, std::memory_order_release);
 				return;
 			}
@@ -877,7 +865,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	}
 	if (!m_swapChain) return;
 	const bool userWin      = m_userWindowed.load(std::memory_order_acquire);
-	const bool cfgFse       = g_cfg.exclusiveFullscreen && !g_cfg.borderless;
+	const bool cfgFse       = FrameConfig().exclusiveFullscreen && !FrameConfig().borderless;
 	const bool cfgToggledOn = cfgFse && !m_lastCfgFse;
 	m_lastCfgFse            = cfgFse;
 	if (cfgToggledOn) {
@@ -903,7 +891,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		if (monPollDue) m_fseLastCheckMs = nowMs;
 	}
 	const FseModeAction fseMode = EvaluateExclusiveFullscreenPolicy({
-		wantRaw, focused, userWin, m_crossAdapterDisplay, m_swapChainHasTearing, g_cfg.allowTearing
+		wantRaw, focused, userWin, m_crossAdapterDisplay, m_swapChainHasTearing, FrameConfig().allowTearing
 	});
 	const bool want = (fseMode == FseModeAction::kEnterExclusiveFullscreen);
 	if (fseMode == FseModeAction::kKeepBorderlessFlipTearing) {

@@ -851,6 +851,7 @@ private:
 	struct SmallOffSnapEv   { uint32_t cmdOff = 0; ID3D11Resource *origRes = nullptr; ID3D11ShaderResourceView *snapSrv = nullptr; };
 	struct SmallOffMapEnt   { ID3D11Resource *origRes = nullptr; ID3D11ShaderResourceView *snapSrv = nullptr; };
 	struct DeadStretchEnt   { ID3D11Texture2D *dst = nullptr; uint32_t unusedSim = 0u; };
+	std::vector<Im3DDrawSubmit> m_patchedImDraws;
 	SmallOffSnapSlot m_smallOffSnaps[kMaxSmallOffSnaps]{}; SmallOffSnapEv m_smallOffEvs[kMaxSmallOffSnaps]{};
 	uint32_t m_smallOffEvCnt = 0u, m_smallOffSnapUsed = 0u;
 	DeadStretchEnt m_deadStretch[16]{}; uint32_t m_deadStretchCnt = 0u, m_lastSeenRbCnt = 0u;

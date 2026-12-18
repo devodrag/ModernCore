@@ -875,7 +875,7 @@ void RetainedGpuRenderer::ExecuteBatch(const RetainedFrameEnv &env, const Retain
 
 	bool depthSingleSample = false;
 	if (depthSrv) { D3D11_SHADER_RESOURCE_VIEW_DESC dsd{}; depthSrv->GetDesc(&dsd); depthSingleSample = (dsd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D); }
-	const bool doHiZBase = !m_useDefaultSrvRing && g_cfg.hiZCulling && depthSingleSample && curDsv && env.rtWidth >= 128u && env.rtHeight >= 128u;
+	const bool doHiZBase = !m_useDefaultSrvRing && FrameConfig().hiZCulling && depthSingleSample && curDsv && env.rtWidth >= 128u && env.rtHeight >= 128u;
 	if (!isReplay && !m_hiZCamCheckedThisFrame) {
 		const float dx = env.camPos[0] - m_lastHiZCamPos[0], dy = env.camPos[1] - m_lastHiZCamPos[1], dz = env.camPos[2] - m_lastHiZCamPos[2];
 		const float stepSq = dx * dx + dy * dy + dz * dz;

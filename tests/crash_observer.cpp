@@ -26,6 +26,7 @@
 namespace mc {
 
 Config g_cfg{};
+bool AutoReportsEnabled() { return g_cfg.enabled && g_cfg.telemetry; }
 
 namespace {
 char g_testLogPath[MAX_PATH]     = {};
@@ -149,6 +150,7 @@ int RunShutdownChild()
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 	InitTempPaths("shutdown");
 	mc::g_cfg.logEnabled = true;
+	mc::g_cfg.telemetry = true; // Exercise pending reports with explicit opt-in.
 	mc::LogInit();
 	mc::InstallPassiveCrashObserver();
 	SetUnhandledExceptionFilter(&MockDownstreamUnhandledFilter);
@@ -180,6 +182,7 @@ int main(int argc, char **argv)
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 	InitTempPaths("main");
 	mc::g_cfg.logEnabled = true;
+	mc::g_cfg.telemetry = true; // Exercise pending reports with explicit opt-in.
 	mc::LogInit();
 	mc::InstallPassiveCrashObserver();
 	mc::RecordLifecycle(mc::LifecycleEvent::Boot);

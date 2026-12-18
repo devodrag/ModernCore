@@ -11,7 +11,7 @@ uint8_t *RawByteBufAlloc(size_t n) noexcept
 	++calls;
 	if (failAlloc) return nullptr;
 	auto *p = new (std::nothrow) uint8_t[n];
-	if (p) ++live;
+	if (p) { ++live; memset(p, 0xCD, n); }
 	return p;
 }
 
@@ -61,10 +61,15 @@ int main()
 		queued->Release();
 		queued = buf.retainShare();
 		failAlloc = true;
+		check(!buf.ensureWritable(false), "discard must also fail safely under pressure");
 		check(!buf.ensureWritable(), "failed retry does not consume the queued upload");
 		queued->Release();
 		check(buf.ensureWritable(), "once consumed, no copy is needed under pressure");
 		failAlloc = false;
+		queued = buf.retainShare();
+		check(buf.ensureWritable(false), "discard detaches");
+		check(buf.data()[0] == 0xCD && queued->ptr[0] == 0, "discard skips the old bytes");
+		queued->Release();
 	}
 	check(live == 0, "all buffers recycled");
 	std::printf("Shared texture buffer: %d failures\n", failures);

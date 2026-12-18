@@ -185,8 +185,8 @@ void FlushAndFree(const CamDbgHeaderInfo &endHdr)
 			fprintf(f, "Duration=%.2fs SimSamples=%u/%u RndSamples=%u/%u\n",
 			        durSec, simN, kMaxSimSamples, rndN, kMaxRndSamples);
 			fprintf(f, "Config: SimHz=%u PedTick=%u MaxFps=%u CamInterp=%d Raw1000=%d Decoupled=%d SubtickAct=%d SubtickDS=%d\n",
-			        g_cfg.simHz, g_cfg.pedTickHz, GetMaxFps(),
-			        g_cfg.cameraInterp ? 1 : 0, g_cfg.rawInput1000Hz ? 1 : 0, g_cfg.decoupledTick ? 1 : 0,
+			        FrameConfig().simHz, FrameConfig().pedTickHz, GetMaxFps(),
+			        FrameConfig().cameraInterp ? 1 : 0, FrameConfig().rawInput1000Hz ? 1 : 0, FrameConfig().decoupledTick ? 1 : 0,
 			        mc::sim::IsSubtickEngineActive() ? 1 : 0, mc::sim::IsSubtickDownsampleActive() ? 1 : 0);
 			fprintf(f, "Mouse: YPatchedToX=%d accelH=%.6f accelV=%.6f xInv=%u yInv=%u\n",
 			        endHdr.yPatchedToX ? 1 : 0, endHdr.accelH, endHdr.accelV,
@@ -318,7 +318,7 @@ bool CameraDebugToggle(uint32_t durationSec, const CamDbgHeaderInfo &hdr)
 	mc::RenderDebugStart(g_startQpc, g_qpcFreq);
 
 	LogInfo("CamDebug: recording started (%us, SimHz=%u PedTick=%u MaxFps=%u)",
-	        g_durationSec, g_cfg.simHz, g_cfg.pedTickHz, GetMaxFps());
+	        g_durationSec, FrameConfig().simHz, FrameConfig().pedTickHz, GetMaxFps());
 	char chat[224]{};
 	_snprintf_s(chat, sizeof(chat), _TRUNCATE,
 	            "{FF6EC7}<ModernCore> {FFFFFF}Full Debug {A8FFB0}REC %us {CCCCCC}(rotate camera / look at flicker; /mc debug to stop)",

@@ -577,7 +577,7 @@ public:
 	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override { return m_real->CheckDeviceMultiSampleType(a, t, sf, w, ms, ql); }
 	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override { return m_real->CheckDepthStencilMatch(a, t, af, rf, df); }
 	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a, D3DDEVTYPE t, D3DFORMAT sf, D3DFORMAT tf) override { return m_real->CheckDeviceFormatConversion(a, t, sf, tf); }
-	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { HRESULT hr = m_real->GetDeviceCaps(a, t, c); if (SUCCEEDED(hr) && c) c->Caps2 |= D3DCAPS2_FULLSCREENGAMMA; return hr; }
+	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { HRESULT hr = m_real->GetDeviceCaps(a, t, c); if (SUCCEEDED(hr) && c) LimitProxyCaps(*c); return hr; }
 	HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT a) override { return m_real->GetAdapterMonitor(a); }
 
 	HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND focusWnd, DWORD behavior,
@@ -824,20 +824,6 @@ HMODULE LoadSystemD3D9(LoadLibraryAFn loaderFn)
 	return loaderFn ? loaderFn(sysD3d9) : LoadLibraryA(sysD3d9);
 }
 
-DWORD WINAPI PreloadSystemD3D9Proc(LPVOID)
-{
-	if (!g_d3d9Hooked.load(std::memory_order_acquire) && !g_d3d9Incompatible.load(std::memory_order_acquire)) {
-		HMODULE hmSys = FindLoadedSystemModule(L"d3d9.dll");
-		const bool preloaded = (hmSys == nullptr);
-		if (!hmSys) hmSys = LoadSystemD3D9(nullptr);
-		if (hmSys) {
-			if (preloaded) LogInfo("D3D9Bridge: preloaded system d3d9.dll (bypassed local proxy)");
-			TryHookD3D9(hmSys, true);
-		}
-	}
-	return 0;
-}
-
 HMODULE WINAPI hkIatLoadLibraryA(LPCSTR path)
 {
 	if (path && !g_d3d9Incompatible.load(std::memory_order_acquire) && IsD3D9PathA(path)) {
@@ -956,10 +942,8 @@ bool InstallD3D9Bridge()
 	}
 	if (HMODULE existingSys = FindLoadedSystemModule(L"d3d9.dll")) {
 		TryHookD3D9(existingSys, true);
-	} else if (HasLocalD3D9Dll() || GetModuleHandleA("d3d9.dll") != nullptr) {
-		HANDLE th = CreateThread(nullptr, 0, &PreloadSystemD3D9Proc, nullptr, 0, nullptr);
-		if (th) CloseHandle(th);
 	}
+	// Late loads are handled by the existing import and loader callbacks outside initialization.
 	LogInfo("D3D9Bridge armed (iat=%d/%d ldr=%d d3d9=%d)",
 	        g_origIatLoadLibraryA ? 1 : 0, g_origIatGetProcAddr ? 1 : 0,
 	        g_ldrNotifyCookie ? 1 : 0, g_d3d9Hooked.load(std::memory_order_acquire) ? 1 : 0);

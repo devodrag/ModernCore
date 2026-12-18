@@ -531,7 +531,7 @@ void SyncLocalLivePoseFrameSeq(uint32_t frameSeq, int64_t overridePubQpc, int64_
 	const bool prePed = g_preSyncedPed, preVeh = g_preSyncedVeh;
 	g_preSyncedPed = false; g_preSyncedVeh = false; g_preSyncedPedArticPending = false; g_preRenderRejected = false;
 	const bool subAct = mc::sim::IsSubtickEngineActive();
-	if (frameSeq == 0u || (!subAct && g_cfg.pedTickHz == 0u)) return;
+	if (frameSeq == 0u || (!subAct && FrameConfig().pedTickHz == 0u)) return;
 	RigidPose curNodes[kMaxLocalLiveBones]{};
 	bool hasCurNodes = false;
 	if (subAct && !prePed && g_reg.clump && g_reg.hier && g_reg.boneCount > 0u && g_reg.boneCount <= kMaxLocalLiveBones) {

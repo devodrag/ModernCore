@@ -6,8 +6,8 @@
 
 namespace mc::gfx {
 
-// [SimThread] A Reset hook can fault either side of its call into the proxy.
-struct ResetDispatch {
+// [SimThread] A Reset or Present hook can fault either side of its call into the proxy.
+struct DeviceDispatch {
 	uint32_t sequence = 0;
 	HRESULT result = D3DERR_DEVICELOST;
 
@@ -37,5 +37,7 @@ struct ResetDispatch {
 		return true;
 	}
 };
+
+using ResetDispatch = DeviceDispatch;
 
 } // namespace mc::gfx

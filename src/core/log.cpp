@@ -291,7 +291,7 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 		                            static_cast<unsigned long>(GetCurrentThreadId()));
 		// PrevLogPath rotates on every boot. Keep this trace with its title through offline retries.
 		CrashFiles files{hf};
-		if (g_cfg.telemetry) {
+		if (AutoReportsEnabled()) {
 			files.pending = CreateFileA(PendingCrashPath(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
 			                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 			if (files.pending != INVALID_HANDLE_VALUE) {

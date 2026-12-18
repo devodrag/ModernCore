@@ -305,10 +305,10 @@ void RenderDebugStopAndFlush()
 			fprintf(f, "ModernCore Detailed Render & Flicker Diagnostic (/mc debug)\n");
 			fprintf(f, "========================================================================\n");
 			fprintf(f, "Config: L=L%u SimHz=%u PedTick=%u Cap=%u HiZ=%d Ret=%d/%d/%d CamInterp=%d Tear=%d\n",
-			        static_cast<unsigned>(SentinelLevel()), g_cfg.simHz, g_cfg.pedTickHz, GetMaxFps(),
-			        g_cfg.hiZCulling ? 1 : 0, g_cfg.retainedStatic ? 1 : 0,
-			        g_cfg.retainedDynamic ? 1 : 0, g_cfg.retainedIm3D ? 1 : 0,
-			        g_cfg.cameraInterp ? 1 : 0, g_cfg.allowTearing ? 1 : 0);
+			        static_cast<unsigned>(SentinelLevel()), FrameConfig().simHz, FrameConfig().pedTickHz, GetMaxFps(),
+			        FrameConfig().hiZCulling ? 1 : 0, FrameConfig().retainedStatic ? 1 : 0,
+			        FrameConfig().retainedDynamic ? 1 : 0, FrameConfig().retainedIm3D ? 1 : 0,
+			        FrameConfig().cameraInterp ? 1 : 0, FrameConfig().allowTearing ? 1 : 0);
 			fprintf(f, "Captured=%u/%u Rejected=%u/%u BatchExecs=%u/%u PoolEvents=%u/%u SimCams=%u Flushes=%u\n",
 			        capN, kMaxCaptured, rejN, kMaxRejected, execN, kMaxBatchExec, evN, kMaxPoolEvents, camN, flushN);
 

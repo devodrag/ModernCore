@@ -44,7 +44,8 @@ void UiSetDebugHud(bool on);
 
 // On-demand 1-frame full trace dumper (/mc dump) -> ModernCore.log.
 // Zero cost when idle (single relaxed atomic check).
-void RequestFrameDump();
+uint32_t RequestFrameDump();
+bool TakeFrameDump(uint32_t ticket, char *path, size_t capacity);
 bool IsSimDumpActive();
 bool IsRenderDumpActive();
 

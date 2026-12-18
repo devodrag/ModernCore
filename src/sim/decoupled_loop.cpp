@@ -152,13 +152,8 @@ void __cdecl hkSampCmdFpsLimit(const char *arg)
 		return;
 	}
 
-	char *end = nullptr;
-	const unsigned long val = strtoul(arg, &end, 10);
-	if (end == arg || (*end != '\0' && *end != ' ' && *end != '\t')) {
-		SendSampChatInfo("-> ModernCore /fpslimit: valid amounts are 0 (unlimited) or 10-10000");
-		return;
-	}
-	if (val != 0 && (val < 10ul || val > 10000ul)) {
+	unsigned long val = 0;
+	if (!ParseRate(arg, 10, 10000, val)) {
 		SendSampChatInfo("-> ModernCore /fpslimit: valid amounts are 0 (unlimited) or 10-10000");
 		return;
 	}

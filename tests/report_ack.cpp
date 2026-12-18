@@ -62,6 +62,8 @@ template<typename... T> HINTERNET Open(T...) { return FakeHandle(); }
 
 namespace mc {
 Config g_cfg{};
+bool AutoReportsEnabled() { return g_cfg.enabled && g_cfg.telemetry; }
+Config ReadPublishedConfig() { return g_cfg; }
 uint32_t GetMaxFps() { return 0; }
 const char *LogPath() { return ""; }
 const char *IniPath() { return ""; }
@@ -69,7 +71,8 @@ const char *PrevLogPath() { return ""; }
 const char *PendingCrashPath() { return g_pendingPath; }
 void TelemetryRead(TelemetrySnapshot &) {}
 DiagCounters &Diag() { static DiagCounters d{}; return d; }
-void RequestFrameDump() {}
+uint32_t RequestFrameDump() { return 0; }
+bool TakeFrameDump(uint32_t, char *, size_t) { return false; }
 bool IsSimDumpActive() { return false; }
 void FlushPendingSampChatOnSimThread() {}
 void SendSampChatInfo(const char *s) { chat = s; }
@@ -114,6 +117,7 @@ void Crash(std::string_view reply)
 
 int main()
 {
+	mc::g_cfg.telemetry = true;
 	constexpr auto skipped = R"({"ok": true, "id": 0, "sampled": false})";
 	Run(skipped, 0);
 	Check(logText.find("skipped by server") != std::string::npos, "sampling was not explained");

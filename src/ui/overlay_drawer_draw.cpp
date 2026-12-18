@@ -178,11 +178,11 @@ namespace {
 
 bool IsPedTickBelowWorld(uint32_t &outWorldHz)
 {
-	if (g_cfg.pedTickHz == 0u) return false;
+	if (FrameConfig().pedTickHz == 0u) return false;
 	const uint32_t cap = GetMaxFps();
-	const uint32_t worldHz = (g_cfg.simHz > 0u) ? g_cfg.simHz : ((cap > 0u) ? cap : 100u);
+	const uint32_t worldHz = (FrameConfig().simHz > 0u) ? FrameConfig().simHz : ((cap > 0u) ? cap : 100u);
 	outWorldHz = worldHz;
-	return g_cfg.pedTickHz < worldHz;
+	return FrameConfig().pedTickHz < worldHz;
 }
 
 } // namespace
@@ -216,7 +216,7 @@ void NativeUiRenderer::DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout 
 {
 	if (row < 0 || row >= kSettingCount) return;
 	const SettingDescriptor &d = GetSettingDesc(row);
-	const uint8_t lang = g_cfg.language;
+	const uint8_t lang = FrameConfig().language;
 	const char *title = PickLang(lang, d.tipTitleRu, d.tipTitleEn, d.tipTitleZh);
 	const char *body  = PickLang(lang, d.tipBodyRu,  d.tipBodyEn,  d.tipBodyZh);
 	const float s = lo.scale;
@@ -230,7 +230,7 @@ void NativeUiRenderer::DrawFloatingTooltip(UINT sw, UINT sh, const DrawerLayout 
 			"Сейчас не влияет: PedTick (%u Гц) ниже Sim Hz (%u Гц). Он работает только когда выше тикрейта мира (или при просадках CPU). Для физики %u Гц снизь Sim Hz и поставь PedTick = 0.",
 			"No effect right now: PedTick (%u Hz) is below Sim Hz (%u Hz). It only boosts physics above world tickrate (or on CPU drops). For %u Hz physics, lower Sim Hz and set PedTick to 0.",
 			"当前未生效：PedTick (%u Hz) 低于 Sim Hz (%u Hz)。仅在高于世界刷新率（或 CPU 掉帧）时加速物理。如需 %u Hz 物理手感，请降低 Sim Hz 并将 PedTick 设为 0。");
-		_snprintf_s(warnBuf, sizeof(warnBuf), _TRUNCATE, fmt, g_cfg.pedTickHz, worldHz, g_cfg.pedTickHz);
+		_snprintf_s(warnBuf, sizeof(warnBuf), _TRUNCATE, fmt, FrameConfig().pedTickHz, worldHz, FrameConfig().pedTickHz);
 	}
 
 	const float availLeft = (std::max)(220.0f, lo.panelRect.x - floorf(20.0f * s));
@@ -293,7 +293,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 		ResetAtlasAndFonts(scale);
 	}
 
-	const uint8_t lang = g_cfg.language;
+	const uint8_t lang = FrameConfig().language;
 	float lblW[kSettingCount]{};
 	for (int32_t i = 0; i < kSettingCount; ++i) {
 		const SettingDescriptor &d = GetSettingDesc(i);
@@ -506,7 +506,7 @@ void NativeUiRenderer::RenderDrawer(UINT sw, UINT sh, const TelemetrySnapshot &t
 			               ScaleAlpha(listening ? kColAccent : (rowHov ? kColControlEdgeHi : kColControlEdge), alpha));
 			const char *kTxt = listening
 				? PickLang(lang, "Нажми...", "Press key...", "请按键...")
-				: g_cfg.hudToggleKeyName;
+				: FrameConfig().hudToggleKeyName;
 			const int kFont = listening ? 1 : 0;
 			const float kw = MeasureText(kFont, kTxt);
 			PushText(kFont, floorf(kr.x + (kr.w - kw) * 0.5f), CenteredTextY(kFont, kr.y, kr.h),

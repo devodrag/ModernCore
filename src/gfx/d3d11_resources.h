@@ -36,6 +36,7 @@ public:
 
 	RawByteBuf() = default;
 	~RawByteBuf() { clear(); }
+	RawByteBuf(RawByteBuf &&other) noexcept : m_blk(other.m_blk) { other.m_blk = nullptr; }
 	RawByteBuf(const RawByteBuf &) = delete;
 	RawByteBuf &operator=(const RawByteBuf &) = delete;
 
@@ -57,7 +58,7 @@ public:
 		return m_blk;
 	}
 
-	[[nodiscard]] bool ensureWritable()
+	[[nodiscard]] bool ensureWritable(bool preserveContents = true)
 	{
 		if (empty()) return false;
 		if (!isShared()) return true;
@@ -66,7 +67,7 @@ public:
 		auto *nb = p ? new (std::nothrow) SharedBlock{ p, n, { 1u } } : nullptr;
 		if (!nb) { if (p) RawByteBufRecycle(p, n); return false; }
 		// Full-surface locks can still update only RGB. The queued upload owns the previous alpha.
-		memcpy(p, m_blk->ptr, n);
+		if (preserveContents) memcpy(p, m_blk->ptr, n);
 		m_blk->Release();
 		m_blk = nb;
 		return true;
@@ -82,7 +83,7 @@ public:
 			if (!m_blk && p) RawByteBufRecycle(p, n);
 		}
 		if (zeroInit) {
-			if (!ensureWritable()) return false;
+			if (!ensureWritable(false)) return false;
 			memset(m_blk->ptr, 0, m_blk->sz);
 		}
 		return !empty();
@@ -273,6 +274,7 @@ private:
 	bool                      m_uploadedOnce = false;
 	bool                      m_keepCpuBuf   = false;
 	bool                      m_lockReadOnly = false;
+	bool                      m_markDirty = false;
 	bool                      m_hasLockRect    = false;
 	bool                      m_hasPartialLock = false;
 	bool                      m_lockDiscard    = false;
@@ -320,7 +322,9 @@ public:
 	HRESULT STDMETHODCALLTYPE GetSurfaceLevel(UINT Level, IDirect3DSurface9 **ppSurfaceLevel) override;
 	HRESULT STDMETHODCALLTYPE LockRect(UINT Level, D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags) override;
 	HRESULT STDMETHODCALLTYPE UnlockRect(UINT Level) override;
-	HRESULT STDMETHODCALLTYPE AddDirtyRect(CONST RECT *) override { return S_OK; }
+	HRESULT STDMETHODCALLTYPE AddDirtyRect(CONST RECT *rect) override;
+	RECT TakeDirtyRect(const D11Texture9 &dst);
+	void FinishUpdate(const D11Texture9 &dst);
 
 	ID3D11Texture2D          *D3DTex() const { return m_tex; }
 	ID3D11ShaderResourceView *Srv() const { return (m_srvMip0 && ValidMipCount() == 1u) ? m_srvMip0 : m_srv; }
@@ -415,6 +419,10 @@ private:
 	uint32_t                  m_validMipCount   = 1;
 	DWORD                     m_prio       = 0;
 	DWORD                     m_lod        = 0;
+	SRWLOCK                   m_dirtyLock = SRWLOCK_INIT;
+	RECT                      m_dirtyRect{};
+	uint64_t                  m_lastUpdateDst = 0;
+	uint32_t                  m_lastUpdateRev = 0;
 	uint32_t                  m_contentRev = 1;
 	uint64_t                  m_uniqueId   = 0;
 	D3DTEXTUREFILTERTYPE      m_filter     = D3DTEXF_LINEAR;

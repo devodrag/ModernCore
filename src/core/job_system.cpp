@@ -99,7 +99,9 @@ JobSystem &JobSystem::Instance()
 
 void JobSystem::InitLazy()
 {
-	if (InterlockedCompareExchange(&m_state, 1, 0) != 0) {
+	// Only an explicit device init may restart a fully joined pool.
+	const LONG state = InterlockedCompareExchange(&m_state, 1, 0);
+	if (state != 0 && (state != 4 || InterlockedCompareExchange(&m_state, 1, 4) != 4)) {
 		while (InterlockedCompareExchange(&m_state, 2, 2) == 1)
 			YieldProcessor();
 		return;
@@ -140,7 +142,7 @@ void JobSystem::InitLazy()
 	}
 	m_workerCount = spawned;
 	InterlockedExchange(&m_state, 2);
-	LogInfo("JobSystem: started %u workers (%s, l3Pin=%d)", m_workerCount, m_fnWait ? "WaitOnAddress" : "SRW+CV", l3Mask ? 1 : 0);
+	LogInfo("JobSystem: started %u workers (%s, l3Pin=%d)", spawned, m_fnWait ? "WaitOnAddress" : "SRW+CV", l3Mask ? 1 : 0);
 }
 
 void JobSystem::Shutdown()
@@ -148,17 +150,21 @@ void JobSystem::Shutdown()
 	if (InterlockedCompareExchange(&m_state, 3, 2) != 2)
 		return;
 
+	// Let the current producer finish before waking workers for the last time.
+	while (InterlockedCompareExchange(&m_busy, 1, 0) != 0) SwitchToThread();
 	InterlockedExchange(&m_shutdown, 1);
 	InterlockedIncrement(&m_waveGen);
 	if (m_fnWakeAll) {
 		reinterpret_cast<WakeByAddressAllFn>(m_fnWakeAll)(const_cast<LONG *>(&m_waveGen));
 	} else if (m_cvWave) {
+		AcquireSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
+		ReleaseSRWLockExclusive(static_cast<PSRWLOCK>(m_srwLock));
 		WakeAllConditionVariable(static_cast<PCONDITION_VARIABLE>(m_cvWave));
 	}
 
 	for (uint32_t i = 0; i < m_workerCount; ++i) {
 		if (m_threads[i]) {
-			WaitForSingleObject(static_cast<HANDLE>(m_threads[i]), 2000);
+			WaitForSingleObject(static_cast<HANDLE>(m_threads[i]), INFINITE);
 			CloseHandle(static_cast<HANDLE>(m_threads[i]));
 			m_threads[i] = nullptr;
 		}
@@ -168,6 +174,8 @@ void JobSystem::Shutdown()
 	delete static_cast<CONDITION_VARIABLE *>(m_cvWave);
 	delete static_cast<CONDITION_VARIABLE *>(m_cvDone);
 	m_srwLock = m_cvWave = m_cvDone = nullptr;
+	InterlockedExchange(&m_busy, 0);
+	InterlockedExchange(&m_state, 4);
 }
 
 unsigned __stdcall JobSystem::WorkerProc(void *param)
@@ -272,8 +280,14 @@ void JobSystem::ParallelFor(uint32_t count, uint32_t grain, RangeFn fn, void *ct
 
 	if (InterlockedCompareExchange(&m_state, 0, 0) == 0)
 		InitLazy();
-	if (m_workerCount == 0 || InterlockedCompareExchange(&m_busy, 1, 0) != 0) {
+	if (InterlockedCompareExchange(&m_busy, 1, 0) != 0) {
 		// Reentrant or concurrent caller (e.g. RenderThread while SimThread runs a wave): run inline safely.
+		fn(0, count, ctx);
+		return;
+	}
+
+	if (InterlockedCompareExchange(&m_state, 0, 0) != 2 || m_workerCount == 0) {
+		InterlockedExchange(&m_busy, 0);
 		fn(0, count, ctx);
 		return;
 	}

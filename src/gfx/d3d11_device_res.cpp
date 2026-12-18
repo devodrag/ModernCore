@@ -327,56 +327,90 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateSurface(IDirect3DSurface9 *sr
 {
 	auto *s = static_cast<D11Surface9 *>(src);
 	auto *d = static_cast<D11Surface9 *>(dst);
-	if (!s || !d) return D3DERR_INVALIDCALL;
-	const LONG sw = srcR ? (srcR->right - srcR->left) : static_cast<LONG>(s->Desc().Width);
-	const LONG sh = srcR ? (srcR->bottom - srcR->top) : static_cast<LONG>(s->Desc().Height);
-	if (sw <= 0 || sh <= 0) return D3D_OK;
-	RECT dr = dstP ? RECT{ dstP->x, dstP->y, dstP->x + sw, dstP->y + sh }
-	               : RECT{ 0, 0, sw, sh };
-	if (s->D3DTex() && d->D3DTex() && s->Desc().Format == d->Desc().Format) {
+	if (!s || !d || s == d || s->Desc().Format != d->Desc().Format) return D3DERR_INVALIDCALL;
+	const RECT sr = srcR ? *srcR : RECT{ 0, 0, static_cast<LONG>(s->Desc().Width), static_cast<LONG>(s->Desc().Height) };
+	const POINT at = dstP ? *dstP : POINT{};
+	if (sr.left < 0 || sr.top < 0 || sr.right <= sr.left || sr.bottom <= sr.top || at.x < 0 || at.y < 0 ||
+	    static_cast<UINT>(sr.right) > s->Desc().Width || static_cast<UINT>(sr.bottom) > s->Desc().Height)
+		return D3DERR_INVALIDCALL;
+	const UINT w = sr.right - sr.left, h = sr.bottom - sr.top;
+	if (w > d->Desc().Width || h > d->Desc().Height || static_cast<UINT>(at.x) > d->Desc().Width - w ||
+	    static_cast<UINT>(at.y) > d->Desc().Height - h) return D3DERR_INVALIDCALL;
+	const RECT dr{ at.x, at.y, at.x + static_cast<LONG>(w), at.y + static_cast<LONG>(h) };
+	if (IsBlockCompressedD3D9Format(s->Desc().Format) &&
+	    (((sr.left | sr.top | dr.left | dr.top) & 3) ||
+	     ((w & 3u) && (static_cast<UINT>(sr.right) != s->Desc().Width || static_cast<UINT>(dr.right) != d->Desc().Width)) ||
+	     ((h & 3u) && (static_cast<UINT>(sr.bottom) != s->Desc().Height || static_cast<UINT>(dr.bottom) != d->Desc().Height))))
+		return D3DERR_INVALIDCALL;
+	if (s->D3DTex() && d->D3DTex()) {
 		D3D11_TEXTURE2D_DESC sTd{}, dTd{};
 		s->D3DTex()->GetDesc(&sTd); d->D3DTex()->GetDesc(&dTd);
 		if (sTd.Format == dTd.Format) return StretchRect(src, srcR, dst, &dr, D3DTEXF_NONE);
 		if (TryGpuLoadSurfaceFromSurface(dst, &dr, src, srcR, D3DTEXF_NONE, 0)) return D3D_OK;
 	}
-	const uint32_t baseW = d->OwnerTex() ? d->OwnerTex()->Width()  : d->Desc().Width;
-	const uint32_t baseH = d->OwnerTex() ? d->OwnerTex()->Height() : d->Desc().Height;
-	const FormatInfo fi = GetFormatInfo(d->Desc().Format, false, baseW, baseH);
-	if (dr.left < 0 || dr.top < 0 ||
-	    static_cast<uint32_t>(dr.left) >= d->Desc().Width ||
-	    static_cast<uint32_t>(dr.top)  >= d->Desc().Height) {
-		return D3DERR_INVALIDCALL;
-	}
 	D3DLOCKED_RECT slr{}, dlr{};
-	if (FAILED(s->LockRect(&slr, srcR, D3DLOCK_READONLY))) return D3DERR_INVALIDCALL;
-	if (SUCCEEDED(d->LockRect(&dlr, &dr, 0))) {
-		const uint32_t copyW = (std::min)(static_cast<uint32_t>(sw), d->Desc().Width - static_cast<uint32_t>(dr.left));
-		const uint32_t copyH = (std::min)(static_cast<uint32_t>(sh), d->Desc().Height - static_cast<uint32_t>(dr.top));
-		const uint32_t rows  = fi.isBlockCompressed ? ((copyH + 3u) / 4u) : copyH;
-		const uint32_t rowBytes = fi.isBlockCompressed ? (((copyW + 3u) / 4u) * fi.bytesPerPixel) : (copyW * fi.bytesPerPixel);
-		if (slr.pBits && dlr.pBits) {
-			for (uint32_t y = 0; y < rows; ++y) {
+	HRESULT hr = s->LockRect(&slr, srcR, D3DLOCK_READONLY);
+	if (FAILED(hr)) return hr;
+	hr = d->LockRect(&dlr, &dr, 0);
+	if (SUCCEEDED(hr)) {
+		const UINT rows = IsBlockCompressedD3D9Format(s->Desc().Format) ? (h + 3u) / 4u : h;
+		// Pitch includes DWORD padding. A subrect must never overwrite the adjacent pixels.
+		const UINT rowBytes = IsBlockCompressedD3D9Format(s->Desc().Format)
+			? CalcMipRowPitch(s->Desc().Format, w) : w * GetFormatInfo(s->Desc().Format, false).bytesPerPixel;
+		if (!slr.pBits || !dlr.pBits || !rowBytes || slr.Pitch < static_cast<INT>(rowBytes) || dlr.Pitch < static_cast<INT>(rowBytes)) {
+			hr = D3DERR_INVALIDCALL;
+		} else {
+			for (UINT y = 0; y < rows; ++y) {
 				memcpy(static_cast<uint8_t *>(dlr.pBits) + static_cast<size_t>(y) * dlr.Pitch,
 				       static_cast<const uint8_t *>(slr.pBits) + static_cast<size_t>(y) * slr.Pitch, rowBytes);
 			}
 		}
-		d->UnlockRect();
+		const HRESULT unlock = d->UnlockRect();
+		if (SUCCEEDED(hr)) hr = unlock;
 	}
-	s->UnlockRect();
-	return D3D_OK;
+	const HRESULT unlock = s->UnlockRect();
+	return FAILED(hr) ? hr : unlock;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateTexture(IDirect3DBaseTexture9 *src, IDirect3DBaseTexture9 *dst)
 {
-	if (!src || !dst || src->GetType() != D3DRTYPE_TEXTURE || dst->GetType() != D3DRTYPE_TEXTURE)
+	if (!src || !dst || src == dst || src->GetType() != D3DRTYPE_TEXTURE || dst->GetType() != D3DRTYPE_TEXTURE)
 		return D3DERR_INVALIDCALL;
 	auto *st = static_cast<D11Texture9 *>(src);
 	auto *dt = static_cast<D11Texture9 *>(dst);
-	const UINT lvls = (std::min)(st->Levels(), dt->Levels());
-	for (UINT l = 0; l < lvls; ++l) {
-		if (st->Surface(l) && dt->Surface(l))
-			StretchRect(st->Surface(l), nullptr, dt->Surface(l), nullptr, D3DTEXF_NONE);
+	if (st->Format() != dt->Format() || !st->D3DTex() || !dt->D3DTex() || st->D3DTex() == dt->D3DTex() ||
+	    (st->HasAutoGenMips() && !dt->HasAutoGenMips())) return D3DERR_INVALIDCALL;
+	// Non-autogen mip chains share the smallest level. Autogen destinations consume only level zero.
+	const UINT levels = dt->HasAutoGenMips() ? 1u : dt->Levels();
+	if (!levels || st->Levels() < levels) return D3DERR_INVALIDCALL;
+	const UINT first = dt->HasAutoGenMips() ? 0u : st->Levels() - levels;
+	const auto *top = st->Surface(first);
+	if (!top || top->Desc().Width != dt->Width() || top->Desc().Height != dt->Height()) return D3DERR_INVALIDCALL;
+	const bool track = st->Pool() == D3DPOOL_SYSTEMMEM && dt->Pool() == D3DPOOL_DEFAULT;
+	const RECT dirty = track ? st->TakeDirtyRect(*dt) : RECT{};
+	if (track && IsRectEmpty(&dirty)) return D3D_OK;
+	const bool partial = track && !IsBlockCompressedD3D9Format(st->Format()) &&
+	                     (dirty.left || dirty.top || static_cast<UINT>(dirty.right) != st->Width() ||
+	                      static_cast<UINT>(dirty.bottom) != st->Height());
+	for (UINT l = 0; l < levels; ++l) {
+		auto *s = st->Surface(first + l);
+		auto *d = dt->Surface(l);
+		RECT r{};
+		if (partial && s) {
+			const UINT shift = first + l;
+			const LONG mask = (1L << shift) - 1;
+			const LONG w = static_cast<LONG>(s->Desc().Width), h = static_cast<LONG>(s->Desc().Height);
+			r = { (std::min)(dirty.left >> shift, w - 1), (std::min)(dirty.top >> shift, h - 1),
+			      (std::min)((dirty.right + mask) >> shift, w), (std::min)((dirty.bottom + mask) >> shift, h) };
+		}
+		const RECT *area = partial ? &r : nullptr;
+		const HRESULT hr = StretchRect(s, area, d, area, D3DTEXF_NONE);
+		if (FAILED(hr)) {
+			if (track) st->AddDirtyRect(nullptr);
+			return hr;
+		}
 	}
+	if (track) st->FinishUpdate(*dt);
 	return D3D_OK;
 }
 
@@ -514,18 +548,30 @@ void ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
                                           uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                           const void *data, uint32_t rowPitch, bool isBC)
 {
+	const uint8_t texFl = (isBC ? 1u : 0u) |
+	                      ((owner && x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u) |
+	                      ((!isBC && owner && owner->Desc().Format == D3DFMT_A8R8G8B8) ? 4u : 0u);
 	const uint32_t bytes = rowPitch * (isBC ? ((h + 3u) / 4u) : h);
 	if (__readfsdword(0x24u) != m_simThreadId) {
 		if (!owner || !tex || !data || bytes == 0) return;
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch;
-		op.f0 = (isBC ? 1u : 0u) | ((x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u) | ((!isBC && owner->Desc().Format == D3DFMT_A8R8G8B8) ? 4u : 0u);
-		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + bytes);
+		op.f0 = texFl;
+		if (!op.texData.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return; }
+		memcpy(op.texData.data(), data, bytes);
 		owner->AddRefPrivate();
 		AcquireSRWLockExclusive(&m_asyncLock); m_asyncUploads.push_back(std::move(op)); m_hasAsyncUploads.store(true, std::memory_order_release); ReleaseSRWLockExclusive(&m_asyncLock);
 		return;
 	}
+	SubmitTextureUpload(owner, tex, subres, x, y, w, h, data, rowPitch, bytes, texFl, nullptr);
+}
+
+void ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
+                                            uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data,
+                                            uint32_t rowPitch, uint32_t bytes, uint8_t texFl, RawByteBuf *queued)
+{
+	const bool isBC = (texFl & 1u) != 0;
 	if (owner && owner->OwnerTex() && m_curCmd && owner->OwnerTex()->m_lastRetainFrame == m_curCmd->FrameSeq() &&
 	    !TryRenameTexForMidFrameOverwrite(owner, tex, subres, x, y, w, h)) {
 		FlushRetainedIfPending();
@@ -537,14 +583,15 @@ void ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
 	if (firstStatic && m_presenter.EnqueueStaticTexUpload(owner, tex, subres, x, y, w, h, data, rowPitch, bytes, isBC)) { mc::DebugSessionRecordTexUploadPath(0u); return; }
 	if (!m_savedMainCmd && owner) { const uint64_t f = m_frameId.load(std::memory_order_relaxed); owner->m_mainCmdWriteFrame = f; if (owner->OwnerTex()) owner->OwnerTex()->m_mainCmdWriteFrame = f; }
 	const auto *srcU8 = static_cast<const uint8_t *>(data);
-	const uint8_t *bufBase = owner ? owner->CpuBuf().data() : nullptr;
-	const bool inOwnerBuf = bufBase && srcU8 >= bufBase && (static_cast<size_t>(srcU8 - bufBase) + bytes) <= owner->CpuBuf().size();
-	const uint8_t texFl = (isBC ? 1u : 0u) |
-	                      ((owner && x == 0u && y == 0u && w == owner->Desc().Width && h == owner->Desc().Height) ? 2u : 0u) |
-	                      ((!isBC && owner && owner->Desc().Format == D3DFMT_A8R8G8B8) ? 4u : 0u);
-	// Zero-copy COW share for >=64KB uploads: avoids 8-33MB CEF memcpy on UnlockRect while preserving dirty-rect pixels!
-	if (owner && bytes >= 65536u && !owner->IsMainBackBuffer() && !owner->IsGpuWritten() && !owner->HasInflightUploads() && inOwnerBuf) {
-		if (auto *blk = owner->CpuBuf().retainShare()) {
+	// Retain the queue's private copy until execution. Only consult mutable surface storage on direct uploads.
+	RawByteBuf *backing = queued;
+	if (!backing && owner && bytes >= 65536u && !owner->IsMainBackBuffer() && !owner->IsGpuWritten() && !owner->HasInflightUploads()) {
+		auto &cpu = owner->CpuBuf();
+		const uintptr_t off = reinterpret_cast<uintptr_t>(data) - reinterpret_cast<uintptr_t>(cpu.data());
+		if (off <= cpu.size() && bytes <= cpu.size() - off) backing = &cpu;
+	}
+	if (backing && bytes >= 65536u) {
+		if (auto *blk = backing->retainShare()) {
 			auto &cmd = Cmd(); cmd.Retain(owner);
 			const uint32_t rIdx = cmd.RetainCustom(blk, [](void *p, size_t) { static_cast<RawByteBuf::SharedBlock *>(p)->Release(); });
 			cmd.Emit(CmdOp::UploadTex2D, CmdUploadTex2D{ tex, subres, x, y, w, h, FrameCmdBuffer::kInvalidArenaOff, rowPitch, texFl, const_cast<uint8_t *>(srcU8), rIdx });
@@ -574,8 +621,9 @@ void ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		if (!owner || !tex || !src || bytes == 0) return;
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
-		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch; op.f0 = 0u;
-		op.data.resize(bytes); ConvertToBgra8(srcFmt, src, srcPitch, op.data.data(), static_cast<int>(rowPitch), w, h);
+		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch; op.f0 = texFl;
+		if (!op.texData.allocate(bytes, false)) { LogWarn("Async conversion allocation failed (%u bytes)", bytes); return; }
+		ConvertToBgra8(srcFmt, src, srcPitch, op.texData.data(), static_cast<int>(rowPitch), w, h);
 		owner->AddRefPrivate();
 		AcquireSRWLockExclusive(&m_asyncLock); m_asyncUploads.push_back(std::move(op)); m_hasAsyncUploads.store(true, std::memory_order_release); ReleaseSRWLockExclusive(&m_asyncLock);
 		return;
@@ -609,9 +657,9 @@ void ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 		if (!owner || !tex || !src || bytes == 0) return;
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
-		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowBytes; op.f0 = 0u;
-		op.data.resize(bytes);
-		for (uint32_t row = 0; row < h; ++row) memcpy(op.data.data() + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes);
+		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowBytes; op.f0 = texFl;
+		if (!op.texData.allocate(bytes, false)) { LogWarn("Async row allocation failed (%u bytes)", bytes); return; }
+		for (uint32_t row = 0; row < h; ++row) memcpy(op.texData.data() + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes);
 		owner->AddRefPrivate();
 		AcquireSRWLockExclusive(&m_asyncLock); m_asyncUploads.push_back(std::move(op)); m_hasAsyncUploads.store(true, std::memory_order_release); ReleaseSRWLockExclusive(&m_asyncLock);
 		return;
@@ -678,8 +726,14 @@ void ProxyD3D11Device9::DrainAsyncUploads()
 		}
 		case AsyncUploadKind::Tex2D: {
 			auto *s = static_cast<D11Surface9 *>(op.owner);
-			RecordUploadTex2D(s, op.tex, op.a, op.b, op.c, op.d & 0xFFFFu, op.d >> 16u,
-			                  op.data.data(), op.e, op.f0 != 0);
+			const bool bc = (op.f0 & 1u) != 0;
+			const uint32_t h = op.d >> 16u;
+			const uint32_t rows = bc ? (h + 3u) / 4u : h;
+			if (static_cast<uint64_t>(rows) * op.e == op.texData.size())
+				SubmitTextureUpload(s, op.tex, op.a, op.b, op.c, op.d & 0xFFFFu, h, op.texData.data(),
+				                    op.e, static_cast<uint32_t>(op.texData.size()), op.f0, &op.texData);
+			else
+				LogWarn("Async texture upload size mismatch (%u rows, pitch %u, %zu bytes)", rows, op.e, op.texData.size());
 			s->ReleasePrivate();
 			break;
 		}
@@ -697,6 +751,11 @@ void ProxyD3D11Device9::DrainAsyncUploads()
 		}
 		}
 	}
+	ops.clear();
+	// Keep the capacity unless a producer has already populated the next batch.
+	AcquireSRWLockExclusive(&m_asyncLock);
+	if (m_asyncUploads.empty() && ops.capacity() > m_asyncUploads.capacity()) ops.swap(m_asyncUploads);
+	ReleaseSRWLockExclusive(&m_asyncLock);
 }
 
 void ProxyD3D11Device9::DiscardAsyncUploads()

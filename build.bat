@@ -30,8 +30,19 @@ call "%VSDIR%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
 
 :have_vs
 cd /d "%~dp0"
-set "OBJ_DIR=build\obj"
-set "OUT_ASI=build\ModernCore.asi"
+set "OUT_DIR=build"
+set "NET_FLAGS=/DELAYLOAD:WINHTTP.dll winhttp.lib"
+set "MODE_FLAGS="
+if /I "%~1"=="offline" (
+	set "OUT_DIR=build\offline"
+	set "NET_FLAGS="
+	set "MODE_FLAGS=/DMC_OFFLINE"
+) else if not "%~1"=="" (
+	echo Usage: build.bat [offline]
+	exit /b 1
+)
+set "OBJ_DIR=%OUT_DIR%\obj"
+set "OUT_ASI=%OUT_DIR%\ModernCore.asi"
 if not exist "%OBJ_DIR%" mkdir "%OBJ_DIR%"
 
 set "MC_PRECOMP_FLAGS="
@@ -41,13 +52,15 @@ if exist tools\gen_shaders.cpp (
 	set "MC_PRECOMP_FLAGS=/DMC_HAS_PRECOMPILED_SHADERS /Ibuild"
 )
 
-cl /nologo /MP /c /O2 /GL /Gw /arch:SSE2 /MT /GR- /EHs-c- /W4 /WX /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX %MC_EXTRA_CFLAGS% %MC_PRECOMP_FLAGS% /Isrc /Fo"%OBJ_DIR%\\" ^
+cl /nologo /MP /c /O2 /GL /Gw /arch:SSE2 /MT /GR- /EHs-c- /W4 /WX /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX %MC_EXTRA_CFLAGS% %MC_PRECOMP_FLAGS% %MODE_FLAGS% /Isrc /Fo"%OBJ_DIR%\\" ^
 	src\main.cpp src\core\*.cpp src\input\*.cpp src\sim\*.cpp src\gfx\*.cpp src\retained\*.cpp src\ui\*.cpp || exit /b 1
 
 link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /OUT:"%OUT_ASI%" ^
 	"%OBJ_DIR%\*.obj" ^
-	/DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:D3DCOMPILER_47.dll /DELAYLOAD:WINHTTP.dll ^
-	delayimp.lib user32.lib gdi32.lib kernel32.lib advapi32.lib shell32.lib psapi.lib winmm.lib dxgi.lib d3d11.lib dxguid.lib d3dcompiler.lib winhttp.lib || exit /b 1
+	/DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:D3DCOMPILER_47.dll %NET_FLAGS% ^
+	delayimp.lib user32.lib gdi32.lib kernel32.lib advapi32.lib shell32.lib psapi.lib winmm.lib dxgi.lib d3d11.lib dxguid.lib d3dcompiler.lib || exit /b 1
 
-copy /y "%OUT_ASI%" "build\ModernCore(tg @softik_inquisitor).asi" >nul || exit /b 1
+:: The integration suites link the actual proxy and session code, with test doubles for external calls.
+if not defined MODE_FLAGS lib /nologo /out:"%OBJ_DIR%\moderncore_test.lib" "%OBJ_DIR%\*.obj" || exit /b 1
+copy /y "%OUT_ASI%" "%OUT_DIR%\ModernCore(tg @softik_inquisitor).asi" >nul || exit /b 1
 echo OK: "%OUT_ASI%"

@@ -107,14 +107,21 @@ Works like Minecraft or CS2:
 | `/mc` | Print command list in chat |
 | `/mc fps <0 \| 10-10000>` | Render FPS limit (`0` = uncapped) |
 | `/mc tick <0 \| 20-1000>` | World sim tickrate (`100` default, `60-100` for PvP, `0` = classic 1:1) |
-| `/mc cbug <0 \| 100-1000>` | High-Hz +C input ticks on foot with a gun (`0` = off) |
+| `/mc pedtick <0 \| 20-1000>` | Local player and vehicle tick rate. Also available as `/mc cbug` |
 | `/mc ao <0 \| 1 \| 2>` | Built-in DX11 Ambient Occlusion (`0` off, `1` med, `2` high) |
 | `/mc cam [0 \| 1]` | Toggle 0 ms RawInput camera + GPU motion interpolation |
 | `/mc fse [0 \| 1]` | Toggle Exclusive Fullscreen |
 | `/mc hud` | Toggle overlay (`F12`) |
-| `/mc lang [ru \| en]` | Switch UI/chat/INI language |
-| `/mc debug [sec] [note]` | Record debug telemetry and upload report |
+| `/mc lang [ru \| en \| zh]` | Switch UI/chat/INI language |
+| `/mc debug [sec] [note]` | Record a detailed report and upload it in the standard build |
+| `/mc ab` | Show temporary performance toggles. These overrides are excluded from INI saves |
 | `/mc reset` | Reset config to defaults |
+
+### Diagnostics
+
+Automatic reporting is off on new installations. Existing INI files retain the `Telemetry` choice or the legacy `AutoHitchReport` setting. The `/mc reset` command preserves both reporting and local logging preferences.
+
+In the standard build, `Telemetry=1` enables HTTPS uploads of performance metrics and crash diagnostics. Crash reports can include system information and log excerpts. Running `/mc debug` explicitly requests a detailed upload with logs, the INI and a list of loaded modules, even when `Telemetry=0`. The offline build excludes network reporting and saves the command's output to `ModernCore.log` next to the ASI.
 
 ---
 
@@ -124,7 +131,7 @@ Needs **Visual Studio 2022** with the **x86 Win32 C++** toolset.
 
 ```bat
 build.bat           :: online build -> build\ModernCore.asi
-build.bat offline   :: offline build -> build\offline\ModernCore(tg @softik_inquisitor).asi
+build.bat offline   :: offline build -> build\offline\ModernCore.asi
 ```
 
 Built with `/W4 /WX /GR- /EHs-c-`.

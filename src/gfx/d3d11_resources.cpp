@@ -99,20 +99,24 @@ void DeferredReleaseQueue::Enqueue(IUnknown *obj, uint64_t retireFrame)
 
 void DeferredReleaseQueue::FlushUpTo(uint64_t completedFrame, size_t maxRelease)
 {
-	std::vector<IUnknown *> ready;
+	IUnknown *ready[64];
+	size_t count = 0;
+	std::vector<IUnknown *> extra;
 	AcquireSRWLockExclusive(&m_lock);
-	ready.reserve((std::min)(m_entries.size(), maxRelease ? maxRelease : m_entries.size()));
 	size_t write = 0;
 	for (size_t i = 0; i < m_entries.size(); ++i) {
-		if (m_entries[i].retireFrame <= completedFrame && (maxRelease == 0 || ready.size() < maxRelease))
-			ready.push_back(m_entries[i].obj);
-		else
+		if (m_entries[i].retireFrame <= completedFrame && (!maxRelease || count < maxRelease)) {
+			if (count < _countof(ready)) ready[count] = m_entries[i].obj;
+			else extra.push_back(m_entries[i].obj);
+			++count;
+		} else
 			m_entries[write++] = m_entries[i];
 	}
 	m_entries.resize(write);
 	ReleaseSRWLockExclusive(&m_lock);
 
-	for (IUnknown *o : ready)
+	for (size_t i = 0; i < (std::min)(count, _countof(ready)); ++i) ready[i]->Release();
+	for (IUnknown *o : extra)
 		o->Release();
 }
 
@@ -290,8 +294,10 @@ void D11Surface9::MarkGpuWritten()
 {
 	m_gpuWritten    = true;
 	m_needsFullInit = false;
-	if (m_ownerTex)
+	if (m_ownerTex) {
 		m_ownerTex->MarkMipUploaded(m_subresource);
+		if (m_desc.Pool == D3DPOOL_SYSTEMMEM) m_ownerTex->AddDirtyRect(nullptr);
+	}
 }
 
 void D11Surface9::AttachGpuShadowTex(ID3D11Texture2D *tex, ID3D11ShaderResourceView *srv,
@@ -525,6 +531,10 @@ bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
 HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
 {
 	if (!pLockedRect) return D3DERR_INVALIDCALL;
+	*pLockedRect = {};
+	if (pRect && (pRect->left < 0 || pRect->top < 0 || pRect->right <= pRect->left || pRect->bottom <= pRect->top ||
+	              static_cast<UINT>(pRect->right) > m_desc.Width || static_cast<UINT>(pRect->bottom) > m_desc.Height))
+		return D3DERR_INVALIDCALL;
 	const bool isReadOnly         = (Flags & D3DLOCK_READONLY) != 0;
 	const bool isFullRect         = !pRect || (pRect->left == 0 && pRect->top == 0 &&
 	                                           static_cast<uint32_t>(pRect->right) == m_desc.Width &&
@@ -541,11 +551,13 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 		m_dev->DrainStaticTexUploads();
 	// Skip pointless 1-8 MB memset(0) when ReadbackSurfaceToCpu or a full-rect write is about to overwrite the entire CPU buffer.
 	const bool wantZero = !willReadback && (!isFullRect || isReadOnly);
-	if (!EnsureCpuBuf(wantZero) || ((!isReadOnly || willReadback) && !m_cpuBuf.ensureWritable())) {
-		*pLockedRect = {};
+	const bool discardDynamic = isDiscard && !isReadOnly && !willReadback && (m_desc.Usage & D3DUSAGE_DYNAMIC);
+	if (!EnsureCpuBuf(wantZero) || ((!isReadOnly || willReadback) && !m_cpuBuf.ensureWritable(!discardDynamic))) {
 		return D3DERR_OUTOFVIDEOMEMORY;
 	}
 
+	m_markDirty = m_ownerTex && m_subresource == 0 && m_desc.Pool == D3DPOOL_SYSTEMMEM &&
+	              !(Flags & (D3DLOCK_NO_DIRTY_UPDATE | D3DLOCK_READONLY));
 	m_lockReadOnly = isReadOnly;
 	m_lockDiscard  = isDiscard;
 	if (m_lockDiscard) m_hasPartialLock = false;
@@ -593,6 +605,10 @@ HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CON
 
 HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 {
+	if (m_markDirty) {
+		m_markDirty = false;
+		m_ownerTex->AddDirtyRect(m_hasLockRect ? &m_lockRect : nullptr);
+	}
 	if (m_lockReadOnly || !m_dev || !m_tex) {
 		m_lockReadOnly = false;
 		if (m_tex && (m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {
@@ -857,6 +873,37 @@ HRESULT STDMETHODCALLTYPE D11Texture9::GetSurfaceLevel(UINT Level, IDirect3DSurf
 	*pp = m_surfs[Level];
 	m_surfs[Level]->AddRef();
 	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE D11Texture9::AddDirtyRect(CONST RECT *rect)
+{
+	const RECT area = rect ? *rect : RECT{ 0, 0, static_cast<LONG>(m_w), static_cast<LONG>(m_h) };
+	if (area.left < 0 || area.top < 0 || area.left >= area.right || area.top >= area.bottom ||
+	    static_cast<UINT>(area.right) > m_w || static_cast<UINT>(area.bottom) > m_h) return D3DERR_INVALIDCALL;
+	AcquireSRWLockExclusive(&m_dirtyLock);
+	UnionRect(&m_dirtyRect, &m_dirtyRect, &area);
+	ReleaseSRWLockExclusive(&m_dirtyLock);
+	return D3D_OK;
+}
+
+RECT D11Texture9::TakeDirtyRect(const D11Texture9 &dst)
+{
+	AcquireSRWLockExclusive(&m_dirtyLock);
+	RECT area = m_dirtyRect;
+	m_dirtyRect = {};
+	// The previous destination may have been replaced, reused or written through a surface.
+	if (m_lastUpdateDst != dst.UniqueId() || m_lastUpdateRev != dst.ContentRevision())
+		area = { 0, 0, static_cast<LONG>(m_w), static_cast<LONG>(m_h) };
+	ReleaseSRWLockExclusive(&m_dirtyLock);
+	return area;
+}
+
+void D11Texture9::FinishUpdate(const D11Texture9 &dst)
+{
+	AcquireSRWLockExclusive(&m_dirtyLock);
+	m_lastUpdateDst = dst.UniqueId();
+	m_lastUpdateRev = dst.ContentRevision();
+	ReleaseSRWLockExclusive(&m_dirtyLock);
 }
 
 HRESULT STDMETHODCALLTYPE D11Texture9::LockRect(UINT Level, D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)

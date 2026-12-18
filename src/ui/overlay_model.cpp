@@ -75,9 +75,9 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		nullptr, nullptr, nullptr,
 		"3D-репроекция (0ms камера)", "True-3D Reprojection", "3D 重投影 (0ms 视角)",
 		"3D-репроекция", "True-3D Reprojection", "3D 重投影",
-		"Вращает камеру напрямую с RawInput мыши без задержки и плавно дорисовывает авто и педов на GPU между тиками Sim Hz. Если выключить, картинка пойдёт 1:1 с Sim Hz.",
-		"Rotates camera directly from RawInput with zero lag and interpolates cars and peds on GPU between Sim ticks. Turning off locks frames 1:1 to Sim Hz.",
-		"通过鼠标 RawInput 零延迟旋转视角，并在 Sim 帧之间由 GPU 平滑插值车辆与人物。关闭后画面将与 Sim Hz 1:1 锁定。",
+		"Камера использует RawInput, GPU сглаживает движение между тиками. При отключении отдельный PedTick недоступен. Без лимита FPS частота симуляции не ограничена.",
+		"Use RawInput and interpolate movement between ticks. When off, separate PedTick is disabled and simulation runs uncapped if FPS is unlimited.",
+		"使用 RawInput，并在两次逻辑更新之间插值。关闭后无法单独设置 PedTick；若不限制 FPS，模拟频率也不受限制。",
 		"Лучше держать вкл  |  /mc cam", "Recommended: On  |  /mc cam", "建议开启  |  /mc cam",
 		0u, 1u, 1u
 	},
@@ -140,9 +140,15 @@ static constexpr SettingDescriptor kSettings[kSettingCount] = {
 		nullptr, nullptr, nullptr,
 		"Телеметрия", "Telemetry", "自动遥测",
 		"Авто-телеметрия", "Auto Telemetry", "自动遥测诊断",
-		"На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги. Никакие пароли, ники, IP и личные данные не собираются и не хранятся. Ручной /mc debug работает всегда.",
-		"Only performance metrics, FPS and crash logs are sent to fix bugs faster. No passwords, nicknames, tokens or personal data are ever collected or stored. Manual /mc debug always works.",
-		"仅发送性能、FPS 与崩溃日志以帮助更快修复问题。绝不收集或存储任何密码、昵称或个人隐私数据。手动 /mc debug 始终可用。",
+#ifdef MC_OFFLINE
+		"В офлайн-сборке отчёты остаются на компьютере.",
+		"Offline builds keep reports on this computer.",
+		"离线版仅将报告保存在本机。",
+#else
+		"Отправлять метрики производительности и журналы сбоев по HTTPS. Ручная команда /mc debug отдельно отправляет INI, журналы и список модулей.",
+		"Send performance metrics and crash logs over HTTPS. Manual /mc debug also sends the INI, logs and loaded module list.",
+		"通过 HTTPS 发送性能数据和崩溃日志。手动执行 /mc debug 还会发送配置、日志和模块列表。",
+#endif
 		"Telemetry в ModernCore.ini", "Telemetry in ModernCore.ini", "ModernCore.ini 中的 Telemetry",
 		0u, 1u, 1u
 	},
@@ -422,10 +428,15 @@ const char *GetSegmentLabel(int32_t row, int32_t segIdx, uint8_t lang)
 bool GetSettingBool(int32_t row)
 {
 	switch (static_cast<SettingId>(row)) {
-	case SettingId::HudEnabled:          return g_cfg.hudEnabled;
-	case SettingId::CameraInterp:        return g_cfg.cameraInterp;
-	case SettingId::ExclusiveFullscreen: return g_cfg.exclusiveFullscreen;
-	case SettingId::Telemetry:           return g_cfg.telemetry;
+	case SettingId::HudEnabled:          return FrameConfig().hudEnabled;
+	case SettingId::CameraInterp:        return FrameConfig().cameraInterp;
+	case SettingId::ExclusiveFullscreen: return FrameConfig().exclusiveFullscreen;
+	case SettingId::Telemetry:
+#ifdef MC_OFFLINE
+		return false;
+#else
+		return FrameConfig().telemetry;
+#endif
 	default:                             return false;
 	}
 }
@@ -434,8 +445,8 @@ uint32_t GetSettingUint(int32_t row)
 {
 	switch (static_cast<SettingId>(row)) {
 	case SettingId::MaxFps:    return GetMaxFps();
-	case SettingId::SimHz:     return g_cfg.simHz;
-	case SettingId::PedTickHz: return g_cfg.pedTickHz;
+	case SettingId::SimHz:     return FrameConfig().simHz;
+	case SettingId::PedTickHz: return FrameConfig().pedTickHz;
 	default:                   return 0u;
 	}
 }
@@ -443,9 +454,9 @@ uint32_t GetSettingUint(int32_t row)
 int32_t GetSettingSegmentIndex(int32_t row)
 {
 	if (row == static_cast<int32_t>(SettingId::AmbientOcclusion))
-		return static_cast<int32_t>((g_cfg.ambientOcclusion <= 2u) ? g_cfg.ambientOcclusion : 2u);
+		return static_cast<int32_t>((FrameConfig().ambientOcclusion <= 2u) ? FrameConfig().ambientOcclusion : 2u);
 	if (row == static_cast<int32_t>(SettingId::Language))
-		return static_cast<int32_t>((g_cfg.language <= 2u) ? g_cfg.language : 0u);
+		return static_cast<int32_t>((FrameConfig().language <= 2u) ? FrameConfig().language : 0u);
 	return 0;
 }
 
@@ -510,6 +521,7 @@ void ApplySettingToggle(int32_t row, bool persistNow)
 		break;
 	case SettingId::CameraInterp:
 		g_cfg.cameraInterp = !g_cfg.cameraInterp;
+		CommitCameraSetting();
 		LogInfo("OverlayMenu: CameraInterp=%d", g_cfg.cameraInterp ? 1 : 0);
 		break;
 	case SettingId::ExclusiveFullscreen:
@@ -518,14 +530,18 @@ void ApplySettingToggle(int32_t row, bool persistNow)
 		LogInfo("OverlayMenu: ExclusiveFullscreen=%d", g_cfg.exclusiveFullscreen ? 1 : 0);
 		break;
 	case SettingId::Telemetry:
+#ifdef MC_OFFLINE
+		return;
+#else
 		g_cfg.telemetry = !g_cfg.telemetry;
 		g_cfg.autoHitchReport = g_cfg.telemetry;
 		LogInfo("OverlayMenu: Telemetry=%d", g_cfg.telemetry ? 1 : 0);
 		break;
+#endif
 	default:
 		return;
 	}
-	if (persistNow) SaveConfig();
+	if (persistNow) SaveConfig(); else PublishConfig();
 }
 
 void ApplySettingSegment(int32_t row, int32_t segIdx, bool persistNow)
@@ -535,14 +551,14 @@ void ApplySettingSegment(int32_t row, int32_t segIdx, bool persistNow)
 		if (segIdx > 2) segIdx = 2;
 		g_cfg.ambientOcclusion = static_cast<uint32_t>(segIdx);
 		LogInfo("OverlayMenu: AmbientOcclusion=%u", g_cfg.ambientOcclusion);
-		if (persistNow) SaveConfig();
+		if (persistNow) SaveConfig(); else PublishConfig();
 	} else if (row == static_cast<int32_t>(SettingId::Language)) {
 		if (segIdx < 0) segIdx = 0;
 		if (segIdx > 2) segIdx = 2;
 		g_cfg.language = static_cast<uint8_t>(segIdx);
 		g_cfg.english  = (g_cfg.language == 1u);
 		LogInfo("OverlayMenu: Language=%s", (g_cfg.language == 2u) ? "ZH" : (g_cfg.language == 1u ? "EN" : "RU"));
-		if (persistNow) SaveConfig();
+		if (persistNow) SaveConfig(); else PublishConfig();
 	}
 }
 
@@ -560,6 +576,7 @@ void ApplySettingUint(int32_t row, uint32_t val, bool persistNow)
 		break;
 	case SettingId::SimHz:
 		g_cfg.simHz = val;
+		if (!persistNow) PublishConfig();
 		if (persistNow) {
 			SaveConfig();
 			LogInfo("OverlayMenu: SimHz=%u", val);
@@ -567,6 +584,7 @@ void ApplySettingUint(int32_t row, uint32_t val, bool persistNow)
 		break;
 	case SettingId::PedTickHz:
 		g_cfg.pedTickHz = val;
+		if (!persistNow) PublishConfig();
 		if (persistNow) {
 			SaveConfig();
 			LogInfo("OverlayMenu: PedTick=%u", val);

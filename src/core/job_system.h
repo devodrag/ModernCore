@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include <atomic>
 #include <stdint.h>
 
 namespace mc {
 
-// Lock-free fork-join worker pool (lazy-initialized outside DllMain, 64 KB stacks,
+// Lock-free fork-join worker pool (lazy-initialized outside DllMain, 512 KB stack reservations,
 // WaitOnAddress with Win7 SRWLOCK+CV fallback, MXCSR synced, SEH-contained).
 class JobSystem {
 public:
@@ -21,7 +22,7 @@ public:
 
 private:
 	JobSystem() = default;
-	~JobSystem() { Shutdown(); }
+	~JobSystem() = default;
 
 	static unsigned __stdcall WorkerProc(void *param);
 	void WorkerLoop(uint32_t workerIdx);
@@ -42,8 +43,8 @@ private:
 		uint32_t      pad[8]     = {}; // Pad to 64-byte cache line (avoids false sharing & C4324).
 	};
 
-	volatile long      m_state       = 0; // 0=uninit, 1=initing, 2=ready, 3=stopped
-	uint32_t           m_workerCount = 0;
+	volatile long      m_state       = 0; // 0=new, 1=starting, 2=ready, 3=stopping, 4=stopped
+	std::atomic<uint32_t> m_workerCount{ 0 };
 	void              *m_threads[kMaxWorkers] = {};
 	uint32_t           m_mainMxcsr   = 0x1F80u;
 	volatile long      m_faultCount  = 0;
