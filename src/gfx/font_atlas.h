@@ -27,4 +27,11 @@ void SetFontAtlasScreenAnchorCallback(FontAtlasScreenAnchorFn fn);
 // Thread-safe snapshot of SA-MP CFonts::m_pLittleFont (used by nametags & 3D labels, obeys /fontsize & sa-mp.cfg).
 bool GetSampWorldFontSpec(SampWorldFontSpec &out);
 
+// Shared font-atlas cache lifecycle hooks (void* keys stay agnostic to test/proxy device types).
+void RegisterFontAtlasCacheDevice(const void *devPtr);
+void UnregisterFontAtlasCacheDevice(const void *devPtr);
+void InvalidateFontAtlasCache(const void *devPtr);
+void TrimIdleFontAtlasCache(const void *devPtr);
+void ReleaseFontAtlasCacheIfOnlyRefs(const void *devPtr, uint32_t remainingRefs);
+
 } // namespace mc::gfx

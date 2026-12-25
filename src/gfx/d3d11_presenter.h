@@ -80,7 +80,7 @@ public:
 	void            SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID3D11RenderTargetView *mainRtv,
 	                           bool isMinimized, DeferredReleaseQueue *releaseQueue, uint64_t frameId,
 	                           bool allowReplay = true, bool preserveReplay = false);
-	void            RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay = false);
+	void            RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay = false, bool drainStaticUploads = true);
 	bool            CanSubmitSync() const { return m_thread && !m_inSyncWait; }
 	void            BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *mainRtv,
 	                                        DeferredReleaseQueue *releaseQueue, uint64_t frameId,
@@ -124,7 +124,8 @@ public:
 	                                      ReadbackTimes *times = nullptr);
 	bool            CheckHeartbeatStalled() const;
 	void            ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv,
-	                                        SyncTaskFn afterFn = nullptr, void *afterUser = nullptr);
+	                                        SyncTaskFn afterFn = nullptr, void *afterUser = nullptr,
+	                                        bool drainStaticUploads = true);
 	void            SetCursorImage(ID3D11ShaderResourceView *srv, UINT w, UINT h, int hotX, int hotY);
 	void            SetCursorPos(int x, int y);
 	void            SetCursorVisible(bool vis);
@@ -273,6 +274,7 @@ private:
 	SyncTaskFn              m_syncFn             = nullptr;
 	void                   *m_syncUser           = nullptr;
 	bool                    m_syncPreserveReplay = false;
+	bool                    m_syncDrainStatic    = true;
 	bool                    m_inSyncWait         = false;
 
 	// Dedicated out-of-band queue for first-time static texture streaming uploads (never bloats FrameCmdBuffer

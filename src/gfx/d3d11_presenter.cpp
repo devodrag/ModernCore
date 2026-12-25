@@ -576,7 +576,7 @@ void D3D11Presenter::DrainStaticUploadsSync()
 	RunSyncOnRenderThread([](void *, ID3D11Device *, ID3D11DeviceContext *) {}, nullptr, /*preserveReplay=*/true);
 }
 
-void D3D11Presenter::RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay)
+void D3D11Presenter::RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool preserveReplay, bool drainStaticUploads)
 {
 	if (!fn || !m_thread || m_inSyncWait || m_stop.load(std::memory_order_acquire))
 		return;
@@ -586,6 +586,7 @@ void D3D11Presenter::RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool prese
 	m_syncFn             = fn;
 	m_syncUser           = user;
 	m_syncPreserveReplay = preserveReplay;
+	m_syncDrainStatic    = drainStaticUploads;
 	m_hasPendingWork.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_queueLock);
 	SetEvent(m_evWake);
@@ -616,6 +617,7 @@ void D3D11Presenter::BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *m
 	m_syncFn             = fn;
 	m_syncUser           = user;
 	m_syncPreserveReplay = preserveReplay;
+	m_syncDrainStatic    = true;
 	m_hasPendingWork.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_queueLock);
 	SetEvent(m_evWake);
@@ -1281,7 +1283,7 @@ void D3D11Presenter::ThreadLoop()
 		}
 
 		WorkItem wi{};
-		bool hasWork = false, sPreserveReplay = false, syncWaiting = false;
+		bool hasWork = false, sPreserveReplay = false, sDrainStatic = true, syncWaiting = false;
 		SyncTaskFn sFn = nullptr;
 		void *sUser = nullptr;
 
@@ -1298,8 +1300,8 @@ void D3D11Presenter::ThreadLoop()
 					if (m_evQueuePop) SetEvent(m_evQueuePop);
 				}
 			} else if (m_syncFn) {
-				sFn = m_syncFn; sUser = m_syncUser; sPreserveReplay = m_syncPreserveReplay;
-				m_syncFn = nullptr; m_syncUser = nullptr; m_syncPreserveReplay = false;
+				sFn = m_syncFn; sUser = m_syncUser; sPreserveReplay = m_syncPreserveReplay; sDrainStatic = m_syncDrainStatic;
+				m_syncFn = nullptr; m_syncUser = nullptr; m_syncPreserveReplay = false; m_syncDrainStatic = true;
 			}
 			if (m_qCount == 0 && !m_syncFn)
 				m_hasPendingWork.store(false, std::memory_order_release);
@@ -1339,7 +1341,7 @@ void D3D11Presenter::ThreadLoop()
 			continue;
 		}
 		if (sFn) {
-			DrainStaticTexUploads(0);
+			if (sDrainStatic) DrainStaticTexUploads(0);
 			if (!sPreserveReplay) ReleaseReplaySlot();
 			sFn(sUser, m_dev, m_ctx);
 			if (m_readbackSubmit.queued) m_readbackSubmit = {};

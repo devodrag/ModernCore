@@ -265,9 +265,40 @@ int main()
 		      growDev.texture.width >= 512u && growDev.texture.height >= 512u &&
 		      hasOldHalfPixels && hasNewHalfPixels,
 		      "GrowAtlas seamlessly grows 256->512 preserving existing glyphs and writing new ones");
+		// Batched single-LockRect per atlas phase: 158 glyphs should take <= 4 locks (256 batch + 256->512 copy + 512 batch), not 158!
+		check(growDev.texture.regionLocks <= 6u, "multi-glyph string uploads in batched LockRects instead of per-glyph");
 
 		if (prevObj) SelectObject(growReal.dc, prevObj);
 		if (bigFont) DeleteObject(bigFont);
+	}
+	// Shared FontAtlasCore LRU cache across transient ID3DXFont create->draw->release bursts (#258 / #400093).
+	{
+		TestDevice sharedDev;
+		TestFont sharedReal;
+		mc::gfx::RegisterFontAtlasCacheDevice(&sharedDev);
+		mc::gfx::FontAtlasKey k1{};
+		k1.dev = &sharedDev; k1.height = 24; k1.weight = FW_BOLD; k1.charSet = DEFAULT_CHARSET;
+		mc::gfx::NormalizeFontFaceLower(k1.faceName, L"Arial");
+		mc::gfx::FontAtlasKey k2 = k1;
+		mc::gfx::NormalizeFontFaceLower(k2.faceName, L"arial");
+
+		{
+			mc::gfx::ProxyID3DXFont f1(&sharedDev, &sharedReal, false, &k1);
+			RECT r1{ 0, 0, 400, 100 };
+			const int h1 = f1.DrawTextW(nullptr, L"Hello Market 12345", -1, &r1, DT_CALCRECT, 0xFFFFFFFFu);
+			check(h1 > 0 && sharedDev.createCount == 1u && sharedDev.texture.regionLocks == 1u,
+			      "cold multi-char string creates 1 atlas and uploads all glyphs in 1 LockRect");
+		}
+		check(sharedDev.texture.releases == 0u, "transient font release keeps shared atlas warm in LRU cache");
+		{
+			mc::gfx::ProxyID3DXFont f2(&sharedDev, &sharedReal, false, &k2);
+			RECT r2{ 0, 0, 400, 100 };
+			const int h2 = f2.DrawTextW(nullptr, L"Hello Market 12345", -1, &r2, DT_CALCRECT, 0xFFFFFFFFu);
+			check(h2 > 0 && sharedDev.createCount == 1u && sharedDev.texture.regionLocks == 1u,
+			      "second transient font with same descriptor reuses cached glyphs with 0 creates and 0 LockRects");
+		}
+		mc::gfx::UnregisterFontAtlasCacheDevice(&sharedDev);
+		check(sharedDev.texture.releases == 1u, "device unregister releases cached shared atlas cleanly");
 	}
 	return failures != 0;
 }

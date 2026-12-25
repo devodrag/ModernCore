@@ -435,6 +435,7 @@ void OnMainDeviceShutdown()
 	mc::JobSystem::Instance().Shutdown();
 	mc::input::RawInputThread::Instance().Stop();
 	mc::ui::ShutdownOverlayController();
+	mc::gfx::InvalidateFontAtlasCache(nullptr);
 	g_activeDev = nullptr;
 	mc::retained::DetachWorldTextDevice();
 	mc::retained::DetachLeafCaptureDevice();

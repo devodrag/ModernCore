@@ -533,6 +533,12 @@ public:
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
 	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0 && !m_isDepth; }
+	bool                      HasInflightUploads() const
+	{
+		for (const auto *s : m_surfs)
+			if (s && s->HasInflightUploads()) return true;
+		return false;
+	}
 	static const void        *StaticVtbl() { return s_vtbl; }
 
 	uint32_t m_lastRetainFrame   = 0;

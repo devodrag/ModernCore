@@ -666,6 +666,7 @@ private:
 	FrameCmdBuffer            m_offscreenCmd{};
 	uint32_t                  m_offscreenSeq   = 0u;
 	bool                      m_offscreenDirty = false;
+	bool                      m_offscreenNeedsStaticDrain = false;
 	bool                      m_mainColorCopied = false;
 	bool OnSetRenderTargetOffscreen(D11Surface9 *newRt);
 	void ExitOffscreenIso();

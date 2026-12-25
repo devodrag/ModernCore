@@ -35,11 +35,13 @@ bool ProxyD3D11Device9::OnSetRenderTargetOffscreen(D11Surface9 *newRt)
 		                 (newRt->OwnerTex() && (newRt->OwnerTex()->m_mainCmdWriteFrame == fid ||
 		                                        newRt->OwnerTex()->m_mainCmdReadFrame == fid));
 		if (!m_savedMainCmd) {
-			if (!haz && m_curCmd && m_mainColorDirtyThisFrame) {
+			if (!haz && m_curCmd && (m_mainColorDirtyThisFrame || m_curCmd->CmdBytes() > 0u)) {
 				m_savedMainCmd = m_curCmd;
 				m_curCmd       = &m_offscreenCmd;
-				if (!m_offscreenDirty)
+				if (!m_offscreenDirty) {
 					m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
+					m_offscreenNeedsStaticDrain = false;
+				}
 				EmitTargets();
 				m_needPodSync = true;
 				ReplayAllStateToCmd();
@@ -80,9 +82,10 @@ void ProxyD3D11Device9::FlushOffscreenCmdIfDirty()
 	if (!m_offscreenDirty)
 		return;
 	if (m_offscreenCmd.CmdBytes() > 0u)
-		m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr);
+		m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr, nullptr, nullptr, m_offscreenNeedsStaticDrain);
 	m_offscreenCmd.Reset(0u);
 	m_offscreenDirty = false;
+	m_offscreenNeedsStaticDrain = false;
 }
 
 void ProxyD3D11Device9::AbortOffscreenIsoToMain()
@@ -114,6 +117,7 @@ void ProxyD3D11Device9::AbortOffscreenIsoToMain()
 		m_presenter.ExecuteOffscreenCmdSync(m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr);
 	m_offscreenCmd.Reset(0u);
 	m_offscreenDirty = false;
+	m_offscreenNeedsStaticDrain = false;
 	EmitTargets();
 	m_needPodSync = true;
 	ReplayAllStateToCmd();
@@ -132,10 +136,15 @@ void ProxyD3D11Device9::CheckOffscreenDrawHazard(bool usesVb, bool usesIb)
 	for (int i = 0; i < kSamplerCount; ++i) {
 		if (!m_tex[i]) continue;
 		if (tex2dVt && *reinterpret_cast<const void * const *>(m_tex[i]) == tex2dVt) {
-			if (static_cast<D11Texture9 *>(m_tex[i])->m_mainCmdWriteFrame == fid) {
+			auto *tex2d = static_cast<D11Texture9 *>(m_tex[i]);
+			if (tex2d->m_mainCmdWriteFrame == fid) {
 				AbortOffscreenIsoToMain();
 				return;
 			}
+			if (tex2d->HasInflightUploads())
+				m_offscreenNeedsStaticDrain = true;
+		} else {
+			m_offscreenNeedsStaticDrain = true;
 		}
 	}
 	if (usesVb) {
@@ -161,6 +170,7 @@ bool ProxyD3D11Device9::CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 
 		return false;
 	}
 	if (!m_savedMainCmd && m_offscreenDirty && src && src->m_offCmdWriteFrame == fid && dst != m_mainColor) {
+		if (src->HasInflightUploads()) m_offscreenNeedsStaticDrain = true;
 		if (dst) {
 			dst->MarkGpuWritten();
 			dst->m_offCmdWriteFrame = fid;
@@ -168,9 +178,11 @@ bool ProxyD3D11Device9::CheckOffscreenStretchRect(D11Surface9 *src, D11Surface9 
 		outCmd = &m_offscreenCmd;
 		return true;
 	}
-	if (m_savedMainCmd && src &&
-	    (src->m_mainCmdWriteFrame == fid || (src->OwnerTex() && src->OwnerTex()->m_mainCmdWriteFrame == fid))) {
-		AbortOffscreenIsoToMain();
+	if (m_savedMainCmd && src) {
+		if (src->m_mainCmdWriteFrame == fid || (src->OwnerTex() && src->OwnerTex()->m_mainCmdWriteFrame == fid))
+			AbortOffscreenIsoToMain();
+		else if (src->HasInflightUploads())
+			m_offscreenNeedsStaticDrain = true;
 	}
 	outCmd = &Cmd();
 	return false;
@@ -192,15 +204,17 @@ bool ProxyD3D11Device9::TryReadbackFromOffscreenIso(D11Surface9 *surf, uint32_t 
 		ReadbackTimes   *times;
 		bool             ok;
 	} rctx{ &m_presenter, surf->D3DTex(), surf->Subresource(), w, h, rbPitch, rbDst, times, false };
+	const bool needStaticDrain = m_offscreenNeedsStaticDrain || surf->HasInflightUploads();
 	m_presenter.ExecuteOffscreenCmdSync(
 		m_offscreenCmd, m_mainColor ? m_mainColor->Rtv() : nullptr,
 		[](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
 			auto *c = static_cast<OffRbCtx *>(u);
 			const bool allowInterleave = (static_cast<uint64_t>(c->w) * static_cast<uint64_t>(c->h)) > 262144ull;
 			c->ok = c->pres->ExecuteReadbackNow(dev, dctx, c->tex, c->subres, c->w, c->h, c->dst, c->dstPitch, c->times, allowInterleave);
-		}, &rctx);
+		}, &rctx, needStaticDrain);
 	m_offscreenCmd.Reset(0x80000000u | (++m_offscreenSeq));
 	m_offscreenDirty = false;
+	m_offscreenNeedsStaticDrain = false;
 	if (m_savedMainCmd) {
 		EmitTargets();
 		m_needPodSync = true;

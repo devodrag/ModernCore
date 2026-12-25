@@ -1330,7 +1330,7 @@ void D3D11Presenter::RefreshDisplayHz()
 	m_displayRefreshHz = hz; SetDisplayRefreshHz(hz);
 }
 
-void D3D11Presenter::ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv, SyncTaskFn afterFn, void *afterUser)
+void D3D11Presenter::ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTargetView *mainRtv, SyncTaskFn afterFn, void *afterUser, bool drainStaticUploads)
 {
 	if (!m_thread) return;
 	struct OffCtx { D3D11Presenter *self; FrameCmdBuffer *buf; ID3D11RenderTargetView *mainRtv; SyncTaskFn afterFn; void *afterUser; } ctx{ this, &buf, mainRtv, afterFn, afterUser };
@@ -1343,7 +1343,7 @@ void D3D11Presenter::ExecuteOffscreenCmdSync(FrameCmdBuffer &buf, ID3D11RenderTa
 		}
 		if (c->afterFn)
 			c->afterFn(c->afterUser, dev, dctx);
-	}, &ctx, /*preserveReplay=*/true);
+	}, &ctx, /*preserveReplay=*/true, drainStaticUploads);
 }
 
 bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirectBb, bool endGpuQ)

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "font_atlas.h"
+#include "font_atlas_dib.h"
 #include "samp_text_encoding.h"
 #include "../core/config.h"
 #include "../core/debug_diag.h"
@@ -12,9 +13,11 @@
 #include <d3d9.h>
 #include <intrin.h>
 #include <math.h>
+#include <memory>
 #include <stdint.h>
 #include <string.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mc::gfx {
@@ -101,8 +104,13 @@ struct TextVert {
 	float    u, v;
 };
 
-constexpr uint32_t kMaxAtlasDim = 1024u;
-constexpr uint32_t kFontFallbackMinVaMb = 160u;
+constexpr uint32_t kMaxAtlasDim           = 1024u;
+constexpr uint32_t kFontFallbackMinVaMb   = 160u;
+constexpr size_t   kMaxCachedFontAtlases  = 24u;
+constexpr size_t   kMaxCachedAtlasBytes   = 16u * 1024u * 1024u;
+constexpr size_t   kFallbackFontCount     = 4u;
+
+SharedGlyphDib g_sharedGlyphDib;
 
 bool IsFontFallbackVaSafe() noexcept
 {
@@ -134,26 +142,91 @@ INT CallRealDrawTextWSeh(ID3DXFontRaw *real, void *pSprite, LPCWSTR str, INT cnt
 	}
 }
 
+#include "font_atlas_core.h"
+
+struct CachedFontEntry {
+	FontAtlasKey                   key{};
+	std::shared_ptr<FontAtlasCore> core;
+	uint64_t                       lastUse = 0;
+};
+
+SRWLOCK                                g_fontCacheLock = SRWLOCK_INIT;
+std::unordered_set<const void *>       g_registeredCacheDevs;
+std::vector<CachedFontEntry>           g_fontAtlasCache;
+uint64_t                               g_fontCacheTick = 0;
+std::atomic<uint32_t>                  g_fontCacheActiveCount{ 0u };
+
+bool IsCacheDeviceRegistered(const void *devPtr)
+{
+	if (!devPtr) return false;
+	AcquireSRWLockShared(&g_fontCacheLock);
+	const bool ok = g_registeredCacheDevs.find(devPtr) != g_registeredCacheDevs.end();
+	ReleaseSRWLockShared(&g_fontCacheLock);
+	return ok;
+}
+
+std::shared_ptr<FontAtlasCore> AcquireSharedFontAtlasCore(const FontAtlasKey &key, IDirect3DDevice9 *dev, const TEXTMETRICW &tm)
+{
+	std::vector<std::shared_ptr<FontAtlasCore>> evicted;
+	std::shared_ptr<FontAtlasCore> result;
+	AcquireSRWLockExclusive(&g_fontCacheLock);
+	const uint64_t tick = ++g_fontCacheTick;
+	for (auto &e : g_fontAtlasCache) {
+		if (e.key == key) {
+			e.lastUse = tick;
+			result = e.core;
+			break;
+		}
+	}
+	if (!result) {
+		result = std::make_shared<FontAtlasCore>(dev, tm);
+		g_fontAtlasCache.push_back({ key, result, tick });
+		// Evict oldest idle entries whenever count > cap or total cached atlas bytes > 16 MB.
+		auto totalBytes = [&]() -> size_t {
+			size_t sum = 0u;
+			for (const auto &e : g_fontAtlasCache) sum += e.core ? e.core->EstimatedAtlasBytes() : 0u;
+			return sum;
+		};
+		while (g_fontAtlasCache.size() > kMaxCachedFontAtlases || totalBytes() > kMaxCachedAtlasBytes) {
+			size_t victim = g_fontAtlasCache.size();
+			uint64_t oldest = UINT64_MAX;
+			for (size_t i = 0; i + 1u < g_fontAtlasCache.size(); ++i) {
+				if (g_fontAtlasCache[i].core.use_count() == 1 && g_fontAtlasCache[i].lastUse < oldest) {
+					oldest = g_fontAtlasCache[i].lastUse;
+					victim = i;
+				}
+			}
+			if (victim >= g_fontAtlasCache.size()) break;
+			evicted.push_back(std::move(g_fontAtlasCache[victim].core));
+			g_fontAtlasCache.erase(g_fontAtlasCache.begin() + static_cast<ptrdiff_t>(victim));
+		}
+		g_fontCacheActiveCount.store(static_cast<uint32_t>(g_fontAtlasCache.size()), std::memory_order_release);
+	}
+	ReleaseSRWLockExclusive(&g_fontCacheLock);
+	// Release evicted textures outside g_fontCacheLock so D11Texture9::Release -> Device::Release never re-enters lock.
+	evicted.clear();
+	return result;
+}
+
 class ProxyID3DXFont final : public ID3DXFontRaw {
 public:
-	ProxyID3DXFont(IDirect3DDevice9 *dev, ID3DXFontRaw *real, bool sampFont = false)
+	ProxyID3DXFont(IDirect3DDevice9 *dev, ID3DXFontRaw *real, bool sampFont = false, const FontAtlasKey *cacheKey = nullptr)
 		: m_dev(dev), m_real(real), m_sampFont(sampFont)
 	{
 		if (m_dev)  m_dev->AddRef();
 		if (m_real) m_real->AddRef();
-		if (m_real) {
-			m_real->GetTextMetricsW(&m_tm);
-			m_lineHeight = (std::max)(1, static_cast<int>(m_tm.tmHeight));
-		}
+		TEXTMETRICW tm{};
+		if (m_real) m_real->GetTextMetricsW(&tm);
+		if (cacheKey)
+			m_core = AcquireSharedFontAtlasCore(*cacheKey, dev, tm);
+		else
+			m_core = std::make_shared<FontAtlasCore>(dev, tm);
+		m_lineHeight = m_core->LineHeight();
 	}
 
 	~ProxyID3DXFont()
 	{
-		if (m_atlasTex) m_atlasTex->Release();
-		ReleaseDib();
-		for (auto &fb : m_fallbackFonts) {
-			if (fb) { DeleteObject(fb); fb = nullptr; }
-		}
+		m_core.reset();
 		if (m_real) m_real->Release();
 		if (m_dev)  m_dev->Release();
 	}
@@ -187,7 +260,7 @@ public:
 	HRESULT STDMETHODCALLTYPE OnLostDevice() override
 	{
 		// A loss callback can overlap a draw that still holds pointers into the glyph cache.
-		m_atlasInvalidated.store(true, std::memory_order_relaxed);
+		if (m_core) m_core->MarkInvalidated();
 		return m_real->OnLostDevice();
 	}
 	HRESULT STDMETHODCALLTYPE OnResetDevice() override
@@ -295,22 +368,6 @@ private:
 		return res;
 	}
 
-	static constexpr size_t kFallbackFontCount = 4u;
-	HFONT EnsureFallbackFont(size_t idx)
-	{
-		if (idx >= kFallbackFontCount) return nullptr;
-		if (m_fallbackFonts[idx] || m_fallbackTried[idx]) return m_fallbackFonts[idx];
-		m_fallbackTried[idx] = true;
-		static constexpr const wchar_t *kFallbackFaces[kFallbackFontCount] = {
-			L"Segoe UI", L"Segoe UI Symbol", L"Arial", L"Cambria Math"
-		};
-		const int h = (m_tm.tmHeight > 0) ? -static_cast<int>(m_tm.tmHeight - m_tm.tmInternalLeading) : -14;
-		const int w = (m_tm.tmWeight > 0) ? static_cast<int>(m_tm.tmWeight) : FW_NORMAL;
-		m_fallbackFonts[idx] = CreateFontW(h, 0, 0, 0, w, m_tm.tmItalic ? TRUE : FALSE, FALSE, FALSE,
-		                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		                                   ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, kFallbackFaces[idx]);
-		return m_fallbackFonts[idx];
-	}
 	INT DrawSampTextA(void *sprite, LPCSTR text, INT count, LPRECT rect, DWORD format, D3DCOLOR color)
 	{
 		const int inputLength = count < 0 ? -1 : static_cast<int>(strnlen(text, static_cast<size_t>(count)));
@@ -331,365 +388,8 @@ private:
 		return DrawTextW(sprite, wide, length, rect, format, color);
 	}
 
-	void ReleaseAtlas()
-	{
-		if (m_atlasTex) { m_atlasTex->Release(); m_atlasTex = nullptr; }
-		std::vector<uint32_t>().swap(m_atlasCpu);
-		m_atlasW = 0; m_atlasH = 0;
-		m_glyphs.clear();
-		memset(m_fastAscii, 0, sizeof(m_fastAscii));
-		memset(m_fastCyr, 0, sizeof(m_fastCyr));
-		m_penX = 1; m_penY = 1; m_rowH = 0;
-	}
-
-	uint32_t InitialAtlasDim() const noexcept
-	{
-		if (m_lineHeight <= 36) return 256u;
-		if (m_lineHeight <= 72) return 512u;
-		return kMaxAtlasDim;
-	}
-
-	bool EnsureAtlas()
-	{
-		if (m_atlasTex) return true;
-		if (!m_dev) return false;
-		const uint32_t dim = InitialAtlasDim();
-		if (FAILED(m_dev->CreateTexture(dim, dim, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &m_atlasTex, nullptr)))
-			return false;
-		// Each glyph upload writes a 1px transparent border and D3D11 textures start zeroed
-		// (recycled textures carry m_needsFullInit), so skip a full-atlas clear upload that
-		// would immediately force a 4 MB copy-on-write memcpy on glyph #1 (#258 / #398209).
-		m_atlasW = dim;
-		m_atlasH = dim;
-		if (dim < kMaxAtlasDim) m_atlasCpu.assign(static_cast<size_t>(dim) * dim, 0u);
-		else std::vector<uint32_t>().swap(m_atlasCpu);
-		return true;
-	}
-
-	bool GrowAtlas()
-	{
-		if (!m_dev || !m_atlasTex || m_atlasW >= kMaxAtlasDim || m_atlasCpu.size() != static_cast<size_t>(m_atlasW) * m_atlasH)
-			return false;
-		const uint32_t oldW = m_atlasW, oldH = m_atlasH;
-		const uint32_t newDim = (std::min)(kMaxAtlasDim, oldW * 2u);
-		IDirect3DTexture9 *newTex = nullptr;
-		if (FAILED(m_dev->CreateTexture(newDim, newDim, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &newTex, nullptr)))
-			return false;
-		const RECT copyRect{ 0, 0, static_cast<LONG>(oldW), static_cast<LONG>(oldH) };
-		D3DLOCKED_RECT lr{};
-		bool ok = SUCCEEDED(newTex->LockRect(0, &lr, &copyRect, 0));
-		if (ok) {
-			const bool writable = lr.pBits && lr.Pitch >= static_cast<INT>(oldW * 4u);
-			if (writable) {
-				for (uint32_t y = 0; y < oldH; ++y) {
-					memcpy(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(y) * lr.Pitch,
-					       m_atlasCpu.data() + static_cast<size_t>(y) * oldW, oldW * 4u);
-				}
-			}
-			ok = SUCCEEDED(newTex->UnlockRect(0)) && writable;
-		}
-		if (!ok) {
-			newTex->Release();
-			return false;
-		}
-		m_atlasTex->Release();
-		m_atlasTex = newTex;
-		if (newDim < kMaxAtlasDim) {
-			std::vector<uint32_t> grown(static_cast<size_t>(newDim) * newDim, 0u);
-			for (uint32_t y = 0; y < oldH; ++y) {
-				memcpy(grown.data() + static_cast<size_t>(y) * newDim,
-				       m_atlasCpu.data() + static_cast<size_t>(y) * oldW, oldW * 4u);
-			}
-			m_atlasCpu.swap(grown);
-		} else {
-			std::vector<uint32_t>().swap(m_atlasCpu);
-		}
-		const float uvScale = static_cast<float>(oldW) / static_cast<float>(newDim);
-		for (auto &kv : m_glyphs) {
-			if (!kv.second.hasPixels) continue;
-			kv.second.u0 *= uvScale; kv.second.u1 *= uvScale;
-			kv.second.v0 *= uvScale; kv.second.v1 *= uvScale;
-		}
-		m_atlasW = newDim;
-		m_atlasH = newDim;
-		m_penX   = 1;
-		m_penY   = oldH + 1u;
-		m_rowH   = 0;
-		return true;
-	}
-
-	template<class WritePixels>
-	bool WriteAtlasRegion(const RECT &rect, WritePixels write)
-	{
-		D3DLOCKED_RECT lr{};
-		if (FAILED(m_atlasTex->LockRect(0, &lr, &rect, 0))) return false;
-		const bool writable = lr.pBits && lr.Pitch >= (rect.right - rect.left) * 4;
-		if (writable) write(lr);
-		const HRESULT hr = m_atlasTex->UnlockRect(0);
-		return writable && SUCCEEDED(hr);
-	}
-
-	void ReleaseDib()
-	{
-		if (m_memDc) {
-			if (m_oldDib) SelectObject(m_memDc, m_oldDib);
-			if (m_oldFont) SelectObject(m_memDc, m_oldFont);
-			DeleteDC(m_memDc);
-			m_memDc = nullptr;
-		}
-		if (m_dib) {
-			DeleteObject(m_dib);
-			m_dib = nullptr;
-		}
-		m_oldDib  = nullptr;
-		m_oldFont = nullptr;
-		m_dibBits = nullptr;
-		m_dibW = m_dibH = 0;
-		m_dibDirtyY0 = 0;
-		m_dibDirtyY1 = -1;
-	}
-
-	bool EnsureDib(int w, int h)
-	{
-		if (m_memDc && m_dib && m_dibBits && m_dibW >= w && m_dibH >= h)
-			return true;
-		ReleaseDib();
-		m_memDc = CreateCompatibleDC(nullptr);
-		if (!m_memDc) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return false; }
-		BITMAPINFO bmi{};
-		bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-		bmi.bmiHeader.biWidth       = w;
-		bmi.bmiHeader.biHeight      = -h; // top-down
-		bmi.bmiHeader.biPlanes      = 1;
-		bmi.bmiHeader.biBitCount    = 32;
-		bmi.bmiHeader.biCompression = BI_RGB;
-		void *bits = nullptr;
-		m_dib = CreateDIBSection(m_memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-		if (!m_dib || !bits) {
-			Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed);
-			ReleaseDib();
-			return false;
-		}
-		m_oldDib  = SelectObject(m_memDc, m_dib);
-		m_dibBits = static_cast<uint32_t *>(bits);
-		m_dibW    = w;
-		m_dibH    = h;
-		SetBkMode(m_memDc, TRANSPARENT);
-		SetTextColor(m_memDc, RGB(255, 255, 255));
-		SetBkColor(m_memDc, RGB(0, 0, 0));
-		SetTextAlign(m_memDc, TA_TOP | TA_LEFT);
-		return true;
-	}
-
-	const GlyphInfo *GetOrRasterizeGlyph(wchar_t ch)
-	{
-		if (ch < 128u && m_fastAscii[ch])
-			return m_fastAscii[ch];
-		if (ch >= 0x0400u && ch < 0x0460u && m_fastCyr[ch - 0x0400u])
-			return m_fastCyr[ch - 0x0400u]->missing ? nullptr : m_fastCyr[ch - 0x0400u];
-
-		auto cacheAndReturn = [&](const GlyphInfo &val) -> const GlyphInfo * {
-			const GlyphInfo *ptr = &(m_glyphs[ch] = val);
-			if (ch < 128u) m_fastAscii[ch] = ptr;
-			else if (ch >= 0x0400u && ch < 0x0460u) m_fastCyr[ch - 0x0400u] = ptr;
-			return ptr;
-		};
-
-		auto it = m_glyphs.find(ch);
-		if (it != m_glyphs.end()) {
-			if (ch < 128u) m_fastAscii[ch] = &it->second;
-			else if (ch >= 0x0400u && ch < 0x0460u) m_fastCyr[ch - 0x0400u] = &it->second;
-			return it->second.missing ? nullptr : &it->second;
-		}
-
-		HDC realDc = m_real->GetDC();
-		if (!realDc) return nullptr;
-		// Space / NBSP never produce inked pixels: measure advance directly on realDc without DIB/GdiFlush/atlas I/O.
-		if (ch == L' ' || ch == 0x00A0u) {
-			GlyphInfo gi{};
-			static constexpr MAT2 kIdentMat2 = { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 1 } };
-			GLYPHMETRICS gm{};
-			ABC abc{};
-			SIZE sz{};
-			if (GetGlyphOutlineW(realDc, ch, GGO_METRICS, &gm, 0u, nullptr, &kIdentMat2) != GDI_ERROR && gm.gmCellIncX > 0)
-				gi.advance = gm.gmCellIncX;
-			else if (GetCharABCWidthsW(realDc, ch, ch, &abc))
-				gi.advance = abc.abcA + static_cast<int>(abc.abcB) + abc.abcC;
-			else if (GetTextExtentPoint32W(realDc, &ch, 1, &sz))
-				gi.advance = sz.cx;
-			return cacheAndReturn(gi);
-		}
-		HFONT hfont = static_cast<HFONT>(GetCurrentObject(realDc, OBJ_FONT));
-		if (!hfont) return nullptr;
-
-		const int padX  = (std::max)(10, m_lineHeight / 3);
-		const int padY  = (std::max)(4,  m_lineHeight / 6);
-		const int needW = (std::max)(64, static_cast<int>(m_tm.tmMaxCharWidth) + padX * 2 + 8);
-		const int needH = (std::max)(64, static_cast<int>(m_tm.tmHeight) + padY * 2 + 8);
-		if (needW > 384 || needH > 256 || !EnsureDib(needW, needH)) return nullptr;
-
-		HGDIOBJ prevF = SelectObject(m_memDc, hfont);
-		if (!prevF || prevF == HGDI_ERROR) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return nullptr; }
-		if (!m_oldFont) m_oldFont = prevF;
-
-		// Rasterize missing Unicode glyphs (e.g. '№', '★', '•', '➔', '₽') via a cached GDI fallback font chain
-		// so they stay inside our atlas instead of triggering 16-21ms TextShaping.dll/GDI fallbacks (#390502).
-		bool usedFallbackFont = false;
-		if (ch > 0x7Fu) {
-			WORD gIdx = 0u;
-			if (GetGlyphIndicesW(m_memDc, &ch, 1, &gIdx, GGI_MARK_NONEXISTING_GLYPHS) == 1u && gIdx == 0xFFFFu) {
-				bool fbHasGlyph = false;
-				for (size_t fi = 0u; fi < kFallbackFontCount; ++fi) {
-					HFONT fb = EnsureFallbackFont(fi);
-					if (!fb) continue;
-					SelectObject(m_memDc, fb);
-					WORD fbIdx = 0u;
-					if (GetGlyphIndicesW(m_memDc, &ch, 1, &fbIdx, GGI_MARK_NONEXISTING_GLYPHS) == 1u && fbIdx != 0xFFFFu) {
-						fbHasGlyph = true;
-						usedFallbackFont = true;
-						break;
-					}
-				}
-				if (!fbHasGlyph) {
-					SelectObject(m_memDc, hfont);
-					GlyphInfo miss{};
-					miss.missing = true;
-					cacheAndReturn(miss);
-					return nullptr;
-				}
-			}
-		}
-
-		GlyphInfo gi{};
-		static constexpr MAT2 kIdentMat2 = { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 1 } };
-		GLYPHMETRICS gm{};
-		ABC abc{};
-		if (GetGlyphOutlineW(m_memDc, ch, GGO_METRICS, &gm, 0u, nullptr, &kIdentMat2) != GDI_ERROR && gm.gmCellIncX > 0) {
-			gi.advance = gm.gmCellIncX;
-		} else if (GetCharABCWidthsW(m_memDc, ch, ch, &abc)) {
-			gi.advance = abc.abcA + static_cast<int>(abc.abcB) + abc.abcC;
-		} else {
-			SIZE sz{};
-			if (GetTextExtentPoint32W(m_memDc, &ch, 1, &sz))
-				gi.advance = sz.cx;
-		}
-
-		// Clear only rows dirtied by the previous glyph (Windows zero-initializes freshly created DIBSections).
-		if (m_dibDirtyY1 >= m_dibDirtyY0) {
-			const int cy0 = (std::max)(0, m_dibDirtyY0);
-			const int cy1 = (std::min)(m_dibH - 1, m_dibDirtyY1);
-			if (cy1 >= cy0) {
-				memset(m_dibBits + static_cast<size_t>(cy0) * static_cast<size_t>(m_dibW), 0,
-				       static_cast<size_t>(cy1 - cy0 + 1) * static_cast<size_t>(m_dibW) * 4u);
-			}
-			m_dibDirtyY0 = 0;
-			m_dibDirtyY1 = -1;
-		}
-		const BOOL drew = ExtTextOutW(m_memDc, padX, padY, 0, nullptr, &ch, 1, nullptr);
-		const BOOL flushed = drew && GdiFlush();
-		if (usedFallbackFont) SelectObject(m_memDc, hfont);
-		if (!flushed) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return nullptr; }
-
-		int minX = m_dibW, minY = m_dibH, maxX = -1, maxY = -1;
-		constexpr uint64_t kRgbPairMask = 0x00FFFFFF00FFFFFFull;
-		for (int y = 0; y < m_dibH; ++y) {
-			const uint32_t *row = m_dibBits + static_cast<size_t>(y) * static_cast<size_t>(m_dibW);
-			int x = 0;
-			for (; x + 1 < m_dibW; x += 2) {
-				uint64_t pair = 0;
-				memcpy(&pair, row + x, sizeof(pair));
-				if ((pair & kRgbPairMask) == 0u) continue;
-				if ((row[x] & 0x00FFFFFFu) != 0u) {
-					if (x < minX) minX = x;
-					if (x > maxX) maxX = x;
-					if (y < minY) minY = y;
-					if (y > maxY) maxY = y;
-				}
-				if ((row[x + 1] & 0x00FFFFFFu) != 0u) {
-					if (x + 1 < minX) minX = x + 1;
-					if (x + 1 > maxX) maxX = x + 1;
-					if (y < minY) minY = y;
-					if (y > maxY) maxY = y;
-				}
-			}
-			if (x < m_dibW && (row[x] & 0x00FFFFFFu) != 0u) {
-				if (x < minX) minX = x;
-				if (x > maxX) maxX = x;
-				if (y < minY) minY = y;
-				if (y > maxY) maxY = y;
-			}
-		}
-		if (maxX < minX || maxY < minY)
-			return cacheAndReturn(gi);
-		m_dibDirtyY0 = minY;
-		m_dibDirtyY1 = maxY;
-
-		if (!EnsureAtlas()) return nullptr;
-		const uint32_t gw = static_cast<uint32_t>(maxX - minX + 1);
-		const uint32_t gh = static_cast<uint32_t>(maxY - minY + 1);
-		if (gw + 2u >= m_atlasW || gh + 2u >= m_atlasH) {
-			if (!GrowAtlas() || gw + 2u >= m_atlasW || gh + 2u >= m_atlasH) return nullptr;
-		}
-		if (m_penX + gw + 2u >= m_atlasW) {
-			m_penX = 1;
-			m_penY += m_rowH + 2u;
-			m_rowH = 0;
-		}
-		if (m_penY + gh + 2u >= m_atlasH && (!GrowAtlas() || m_penY + gh + 2u >= m_atlasH))
-			return nullptr; // atlas full or alloc failed -> fallback to real ID3DXFont
-
-		const RECT ur{ static_cast<LONG>(m_penX), static_cast<LONG>(m_penY),
-		               static_cast<LONG>(m_penX + gw), static_cast<LONG>(m_penY + gh) };
-		const RECT urPad{ static_cast<LONG>(m_penX - 1u), static_cast<LONG>(m_penY - 1u),
-		                  static_cast<LONG>(m_penX + gw + 1u), static_cast<LONG>(m_penY + gh + 1u) };
-		if (!WriteAtlasRegion(urPad, [&](const D3DLOCKED_RECT &lr) {
-			const size_t padRowBytes = static_cast<size_t>(gw + 2u) * 4u;
-			memset(static_cast<uint8_t *>(lr.pBits), 0, padRowBytes);
-			memset(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(gh + 1u) * lr.Pitch, 0, padRowBytes);
-			for (uint32_t y = 0; y < gh; ++y) {
-				auto *dst = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(y + 1u) * lr.Pitch);
-				const uint32_t *src = m_dibBits + static_cast<size_t>(minY + static_cast<int>(y)) * static_cast<size_t>(m_dibW) + static_cast<size_t>(minX);
-				dst[0] = 0u;
-				for (uint32_t x = 0; x < gw; ++x) {
-					const uint32_t p = src[x];
-					const uint32_t r = (p >> 16) & 0xFFu;
-					const uint32_t g = (p >>  8) & 0xFFu;
-					const uint32_t b =  p        & 0xFFu;
-					const uint32_t a = (77u * r + 150u * g + 29u * b + 128u) >> 8;
-					dst[x + 1u] = (a << 24) | 0x00FFFFFFu;
-				}
-				dst[gw + 1u] = 0u;
-				if (!m_atlasCpu.empty()) {
-					memcpy(m_atlasCpu.data() + static_cast<size_t>(m_penY + y) * m_atlasW + m_penX,
-					       dst + 1u, static_cast<size_t>(gw) * 4u);
-				}
-			}
-		})) return nullptr;
-
-		gi.u0        = static_cast<float>(m_penX) / static_cast<float>(m_atlasW);
-		gi.v0        = static_cast<float>(m_penY) / static_cast<float>(m_atlasH);
-		gi.u1        = static_cast<float>(m_penX + gw) / static_cast<float>(m_atlasW);
-		gi.v1        = static_cast<float>(m_penY + gh) / static_cast<float>(m_atlasH);
-		gi.srcRect   = ur;
-		gi.bearingX  = minX - padX;
-		gi.bearingY  = minY - padY;
-		gi.w         = static_cast<int>(gw);
-		gi.h         = static_cast<int>(gh);
-		gi.hasPixels = true;
-
-		m_penX += gw + 2u;
-		if (gh > m_rowH) m_rowH = gh;
-		return cacheAndReturn(gi);
-	}
-
 	INT DrawCachedW(void *pSprite, const wchar_t *str, int len, LPRECT rc, DWORD fmt, D3DCOLOR col)
 	{
-		if (m_atlasInvalidated.load(std::memory_order_relaxed) &&
-		    m_atlasInvalidated.exchange(false, std::memory_order_relaxed))
-			ReleaseAtlas();
-
-		// Handle single and multi-line ('\n'/'\r') text directly in our atlas; only tabs or real
-		// mnemonic underlines defer to native ID3DXFont.
 		const bool allowPrefix = (fmt & DT_NOPREFIX) == 0;
 		const bool hidePrefix  = (fmt & DT_HIDEPREFIX) != 0;
 		constexpr int kMaxLines = 32;
@@ -699,21 +399,20 @@ private:
 		int maxLineW = 0;
 		int curLineStart = 0, curLineW = 0;
 		int gCnt = 0;
-		const GlyphInfo *gPtrs[516]{};
+		wchar_t drawChars[516]{};
+		GlyphInfo gSnap[516]{};
+		IDirect3DTexture9 *atlasTex = nullptr;
+		const char *fbReason = nullptr;
+
+		m_core->Lock();
+		m_core->ConsumeInvalidationLocked();
+		m_core->BeginBatchLocked();
 		for (int i = 0; i < len; ++i) {
 			const wchar_t c = str[i];
-			if (c == L'\t') {
-				Diag().fontReal.fetch_add(1u, std::memory_order_relaxed);
-				if (IsDebugSessionActive()) DebugSessionRecordFontFallback("tab", 0u);
-				return SafeFallbackW(pSprite, str, len, rc, fmt, col);
-			}
+			if (c == L'\t') { fbReason = "tab"; break; }
 			if (c == L'\r') continue;
 			if (c == L'\n') {
-				if (lineCnt >= kMaxLines - 1) {
-					Diag().fontReal.fetch_add(1u, std::memory_order_relaxed);
-					if (IsDebugSessionActive()) DebugSessionRecordFontFallback("multiline", 0u);
-					return SafeFallbackW(pSprite, str, len, rc, fmt, col);
-				}
+				if (lineCnt >= kMaxLines - 1) { fbReason = "multiline"; break; }
 				lines[lineCnt++] = { curLineStart, gCnt - curLineStart, curLineW };
 				if (curLineW > maxLineW) maxLineW = curLineW;
 				curLineStart = gCnt;
@@ -727,20 +426,38 @@ private:
 				} else if (hidePrefix || i + 1 >= len || str[i + 1] == L' ') {
 					continue; // non-underlined prefix stripped by DrawTextW
 				} else {
-					Diag().fontReal.fetch_add(1u, std::memory_order_relaxed);
-					if (IsDebugSessionActive()) DebugSessionRecordFontFallback("ampPrefix", 0u);
-					return SafeFallbackW(pSprite, str, len, rc, fmt, col);
+					fbReason = "ampPrefix";
+					break;
 				}
 			}
-			const GlyphInfo *g = GetOrRasterizeGlyph(drawCh);
-			if (!g) {
-				Diag().fontReal.fetch_add(1u, std::memory_order_relaxed);
-				if (IsDebugSessionActive()) DebugSessionRecordFontFallback("noGlyph", 0u);
-				return SafeFallbackW(pSprite, str, len, rc, fmt, col);
-			}
-			gPtrs[gCnt++] = g;
+			const GlyphInfo *g = m_core->GetOrRasterizeGlyphLocked(m_real, drawCh);
+			if (!g) { fbReason = "noGlyph"; break; }
+			drawChars[gCnt++] = drawCh;
 			curLineW += g->advance;
 		}
+		if (!fbReason) {
+			if (!m_core->FlushPendingBatchLocked()) {
+				fbReason = "noGlyph";
+			} else {
+				// Snapshot after final Flush/GrowAtlas so rescaled UVs & srcRects are exact.
+				for (int i = 0; i < gCnt; ++i) {
+					const GlyphInfo *g = m_core->FindGlyphLocked(drawChars[i]);
+					if (!g) { fbReason = "noGlyph"; break; }
+					gSnap[i] = *g;
+				}
+				atlasTex = m_core->AtlasTexLocked();
+			}
+		} else {
+			m_core->RollbackPendingBatchLocked();
+		}
+		m_core->Unlock();
+
+		if (fbReason) {
+			Diag().fontReal.fetch_add(1u, std::memory_order_relaxed);
+			if (IsDebugSessionActive()) DebugSessionRecordFontFallback(fbReason, 0u);
+			return SafeFallbackW(pSprite, str, len, rc, fmt, col);
+		}
+
 		lines[lineCnt++] = { curLineStart, gCnt - curLineStart, curLineW };
 		if (curLineW > maxLineW) maxLineW = curLineW;
 		const int totalH = lineCnt * m_lineHeight;
@@ -797,16 +514,16 @@ private:
 				int penX = lineStartX(lines[li].width);
 				const int penY = baseY + li * m_lineHeight;
 				for (int k = 0; k < lines[li].count; ++k) {
-					const GlyphInfo *g = gPtrs[lines[li].startIdx + k];
-					if (g && g->hasPixels) {
+					const GlyphInfo &g = gSnap[lines[li].startIdx + k];
+					if (g.hasPixels && atlasTex) {
 						const D3DXVec3 pos{
-							static_cast<float>(penX + g->bearingX),
-							static_cast<float>(penY + g->bearingY),
+							static_cast<float>(penX + g.bearingX),
+							static_cast<float>(penY + g.bearingY),
 							0.0f
 						};
-						spr->Draw(m_atlasTex, &g->srcRect, nullptr, &pos, col);
+						spr->Draw(atlasTex, &g.srcRect, nullptr, &pos, col);
 					}
-					penX += g ? g->advance : 0;
+					penX += g.advance;
 				}
 			}
 			Diag().fontFast.fetch_add(1u, std::memory_order_relaxed);
@@ -819,25 +536,25 @@ private:
 			int penX = lineStartX(lines[li].width);
 			const int penY = baseY + li * m_lineHeight;
 			for (int k = 0; k < lines[li].count; ++k) {
-				const GlyphInfo *g = gPtrs[lines[li].startIdx + k];
-				if (g && g->hasPixels) {
+				const GlyphInfo &g = gSnap[lines[li].startIdx + k];
+				if (g.hasPixels) {
 					// D3D9 RHW pixel corners sit at -0.5 so VsFfpRHW (+0.5) lands on exact 1:1 texel centers.
-					const float x0 = static_cast<float>(penX + g->bearingX) - 0.5f;
-					const float y0 = static_cast<float>(penY + g->bearingY) - 0.5f;
-					const float x1 = x0 + static_cast<float>(g->w);
-					const float y1 = y0 + static_cast<float>(g->h);
+					const float x0 = static_cast<float>(penX + g.bearingX) - 0.5f;
+					const float y0 = static_cast<float>(penY + g.bearingY) - 0.5f;
+					const float x1 = x0 + static_cast<float>(g.w);
+					const float y1 = y0 + static_cast<float>(g.h);
 					const uint16_t base = static_cast<uint16_t>(m_verts.size());
-					m_verts.push_back({ x0, y0, 0.0f, 1.0f, col, g->u0, g->v0 });
-					m_verts.push_back({ x1, y0, 0.0f, 1.0f, col, g->u1, g->v0 });
-					m_verts.push_back({ x1, y1, 0.0f, 1.0f, col, g->u1, g->v1 });
-					m_verts.push_back({ x0, y1, 0.0f, 1.0f, col, g->u0, g->v1 });
+					m_verts.push_back({ x0, y0, 0.0f, 1.0f, col, g.u0, g.v0 });
+					m_verts.push_back({ x1, y0, 0.0f, 1.0f, col, g.u1, g.v0 });
+					m_verts.push_back({ x1, y1, 0.0f, 1.0f, col, g.u1, g.v1 });
+					m_verts.push_back({ x0, y1, 0.0f, 1.0f, col, g.u0, g.v1 });
 					m_indices.push_back(base + 0); m_indices.push_back(base + 1); m_indices.push_back(base + 2);
 					m_indices.push_back(base + 0); m_indices.push_back(base + 2); m_indices.push_back(base + 3);
 				}
-				penX += g ? g->advance : 0;
+				penX += g.advance;
 			}
 		}
-		if (m_verts.empty())
+		if (m_verts.empty() || !atlasTex)
 			return totalH;
 		Diag().fontFast.fetch_add(1u, std::memory_order_relaxed);
 
@@ -894,7 +611,7 @@ private:
 
 		m_dev->SetVertexShader(nullptr);
 		m_dev->SetPixelShader(nullptr);
-		m_dev->SetTexture(0, m_atlasTex);
+		m_dev->SetTexture(0, atlasTex);
 		m_dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
 		m_dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
 		m_dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
@@ -984,36 +701,16 @@ private:
 		return totalH;
 	}
 
-	volatile LONG                           m_ref = 1;
-	IDirect3DDevice9                       *m_dev;
-	ID3DXFontRaw                           *m_real;
-	bool                                    m_sampFont;
-	bool                                    m_realFailed = false;
-	bool                                    m_fallbackTried[kFallbackFontCount]{};
-	HFONT                                   m_fallbackFonts[kFallbackFontCount]{};
-	TEXTMETRICW                             m_tm{};
-	int                                     m_lineHeight = 16;
-	IDirect3DTexture9                      *m_atlasTex   = nullptr;
-	std::vector<uint32_t>                   m_atlasCpu;
-	uint32_t                                m_atlasW     = 0;
-	uint32_t                                m_atlasH     = 0;
-	HDC                                     m_memDc      = nullptr;
-	HBITMAP                                 m_dib        = nullptr;
-	HGDIOBJ                                 m_oldDib     = nullptr;
-	HGDIOBJ                                 m_oldFont    = nullptr;
-	uint32_t                               *m_dibBits    = nullptr;
-	int                                     m_dibW       = 0;
-	int                                     m_dibH       = 0;
-	int                                     m_dibDirtyY0 = 0;
-	int                                     m_dibDirtyY1 = -1;
-	uint32_t                                m_penX = 1, m_penY = 1, m_rowH = 0;
-	std::atomic<bool>                       m_atlasInvalidated{false}; // [Atomic: device loss callback -> draw]
-	std::unordered_map<wchar_t, GlyphInfo>  m_glyphs;
-	const GlyphInfo                        *m_fastAscii[128] = {};
-	const GlyphInfo                        *m_fastCyr[96]    = {};
-	std::vector<TextVert>                   m_verts;
-	std::vector<uint16_t>                   m_indices;
-	std::vector<wchar_t>                    m_wideText;
+	volatile LONG                  m_ref = 1;
+	IDirect3DDevice9              *m_dev;
+	ID3DXFontRaw                  *m_real;
+	bool                           m_sampFont;
+	bool                           m_realFailed = false;
+	int                            m_lineHeight = 16;
+	std::shared_ptr<FontAtlasCore> m_core;
+	std::vector<TextVert>          m_verts;
+	std::vector<uint16_t>          m_indices;
+	std::vector<wchar_t>           m_wideText;
 };
 
 using CreateFontAFn    = HRESULT(WINAPI *)(IDirect3DDevice9 *, INT, UINT, UINT, UINT, BOOL, DWORD, DWORD, DWORD, DWORD, LPCSTR, ID3DXFontRaw **);
@@ -1065,9 +762,6 @@ bool IsCallerSampDll(HMODULE d3dxMod, const void *retAddr, void *retAddrSlot)
 	HMODULE hSamp = GetSampModule();
 	if (!hSamp) return false;
 	if (IsAddressInModule(retAddr, hSamp)) return true;
-	// SA-MP CFonts::Reset() clobbers EBP with fontHeight before calling D3DXCreateFontA, which breaks
-	// CaptureStackBackTrace(). When called from inside d3dx9_*.dll (D3DXCreateFontA -> D3DXCreateFontIndirectA),
-	// scan only D3DXCreateFontA/W's immediate stack frame (~160 B) for a direct CALL return site inside samp.dll.
 	if (!d3dxMod || !retAddrSlot || !IsAddressInModule(retAddr, d3dxMod))
 		return false;
 	const auto *tib = reinterpret_cast<const NT_TIB *>(NtCurrentTeb());
@@ -1091,10 +785,6 @@ void ObserveSampFontCreate(int32_t height, uint32_t width, uint32_t weight, uint
                            BOOL italic, BYTE charSet, BYTE quality, BYTE pitchAndFamily,
                            const wchar_t *faceW, const char *faceAForLog)
 {
-	// SA-MP CFonts::Reset() (0.3.7-R1..R5, 0.3DL) creates 4 back-to-back ANTIALIASED_QUALITY fonts:
-	// m_pFont (H), m_pShadow (H), m_pLittleFont (H-2), m_pLittleShadow (H-2).
-	// Requiring quality==ANTIALIASED_QUALITY and two H calls before H-2 prevents CreateObjectMaterialText
-	// (quality==DEFAULT_QUALITY, single font per billboard) from ever overwriting g_sampWorldFont.
 	if (width != 0u || height < 4 || height > 48 || mipLevels != 1u ||
 	    quality != ANTIALIASED_QUALITY || charSet == SYMBOL_CHARSET ||
 	    !faceW || faceW[0] == L'\0' || _wcsnicmp(faceW, L"GTAWEAP", 7) == 0) {
@@ -1112,7 +802,7 @@ void ObserveSampFontCreate(int32_t height, uint32_t width, uint32_t weight, uint
 		g_sampWorldFont.pitchAndFamily = pitchAndFamily;
 		wcsncpy_s(g_sampWorldFont.faceName, faceW, _TRUNCATE);
 		++g_sampWorldFont.generation;
-		g_lastMainFontH   = 0; // ignore the 4th m_pLittleShadow call right after m_pLittleFont
+		g_lastMainFontH   = 0;
 		g_lastMainFontCnt = 0;
 		captured = true;
 	} else if (g_lastMainFontH == height && g_lastMainFontW == weight &&
@@ -1129,6 +819,22 @@ void ObserveSampFontCreate(int32_t height, uint32_t width, uint32_t weight, uint
 		LogInfo("FontAtlas: captured SA-MP world font ('%s', lfHeight=%d, weight=%u)",
 		        faceAForLog ? faceAForLog : "Arial", height, weight);
 	}
+}
+
+FontAtlasKey BuildFontKeyFromDescW(const void *dev, const D3DXFontDescW &d)
+{
+	FontAtlasKey k{};
+	k.dev             = dev;
+	k.height          = d.Height;
+	k.width           = d.Width;
+	k.weight          = d.Weight;
+	k.italic          = d.Italic ? 1u : 0u;
+	k.charSet         = d.CharSet;
+	k.outputPrecision = d.OutputPrecision;
+	k.quality         = d.Quality;
+	k.pitchAndFamily  = d.PitchAndFamily;
+	NormalizeFontFaceLower(k.faceName, d.FaceName);
+	return k;
 }
 
 constexpr size_t kMaxFontDllSlots = 8u;
@@ -1170,22 +876,32 @@ HRESULT WINAPI hkCreateFontIndirectA(IDirect3DDevice9 *dev, const D3DXFontDescA 
 		if (pp) *pp = real;
 		return hr;
 	}
-	const bool fromSamp = desc && IsCallerSampDll(g_hookedFontMods[Slot], _ReturnAddress(), _AddressOfReturnAddress());
-	if (fromSamp) {
-		wchar_t faceW[32]{};
+	wchar_t faceW[32]{};
+	if (desc) {
 		MultiByteToWideChar(CP_ACP, 0, desc->FaceName, -1, faceW, 32);
 		faceW[31] = L'\0';
+	}
+	const bool fromSamp = desc && IsCallerSampDll(g_hookedFontMods[Slot], _ReturnAddress(), _AddressOfReturnAddress());
+	if (fromSamp) {
 		ObserveSampFontCreate(desc->Height, desc->Width, desc->Weight, desc->MipLevels,
 		                      desc->Italic, desc->CharSet, desc->Quality, desc->PitchAndFamily,
 		                      faceW, desc->FaceName);
 	}
-	// Symbol fonts use byte values as icon indices.
 	if ((!g_cfg.fontAtlas && !fromSamp) ||
 	    (desc && (desc->CharSet == SYMBOL_CHARSET || _strnicmp(desc->FaceName, "GTAWEAP", 7) == 0))) {
 		*pp = real;
 		return D3D_OK;
 	}
-	*pp = new ProxyID3DXFont(dev, real, fromSamp);
+	FontAtlasKey key{};
+	const FontAtlasKey *keyPtr = nullptr;
+	if (desc && IsCacheDeviceRegistered(dev)) {
+		D3DXFontDescW dw{ desc->Height, desc->Width, desc->Weight, desc->MipLevels, desc->Italic,
+		                  desc->CharSet, desc->OutputPrecision, desc->Quality, desc->PitchAndFamily, {} };
+		wcsncpy_s(dw.FaceName, faceW, _TRUNCATE);
+		key = BuildFontKeyFromDescW(dev, dw);
+		keyPtr = &key;
+	}
+	*pp = new ProxyID3DXFont(dev, real, fromSamp, keyPtr);
 	real->Release();
 	return D3D_OK;
 }
@@ -1213,7 +929,13 @@ HRESULT WINAPI hkCreateFontIndirectW(IDirect3DDevice9 *dev, const D3DXFontDescW 
 		*pp = real;
 		return D3D_OK;
 	}
-	*pp = new ProxyID3DXFont(dev, real, fromSamp);
+	FontAtlasKey key{};
+	const FontAtlasKey *keyPtr = nullptr;
+	if (desc && IsCacheDeviceRegistered(dev)) {
+		key = BuildFontKeyFromDescW(dev, *desc);
+		keyPtr = &key;
+	}
+	*pp = new ProxyID3DXFont(dev, real, fromSamp, keyPtr);
 	real->Release();
 	return D3D_OK;
 }
@@ -1269,6 +991,107 @@ void *const kFontThunksW[kMaxFontDllSlots] = {
 
 } // namespace
 
+void RegisterFontAtlasCacheDevice(const void *devPtr)
+{
+	if (!devPtr) return;
+	AcquireSRWLockExclusive(&g_fontCacheLock);
+	g_registeredCacheDevs.insert(devPtr);
+	ReleaseSRWLockExclusive(&g_fontCacheLock);
+}
+
+void UnregisterFontAtlasCacheDevice(const void *devPtr)
+{
+	if (!devPtr) return;
+	std::vector<std::shared_ptr<FontAtlasCore>> doomed;
+	AcquireSRWLockExclusive(&g_fontCacheLock);
+	g_registeredCacheDevs.erase(devPtr);
+	size_t write = 0;
+	for (size_t i = 0; i < g_fontAtlasCache.size(); ++i) {
+		if (g_fontAtlasCache[i].key.dev == devPtr) {
+			doomed.push_back(std::move(g_fontAtlasCache[i].core));
+		} else {
+			if (write != i) g_fontAtlasCache[write] = std::move(g_fontAtlasCache[i]);
+			++write;
+		}
+	}
+	g_fontAtlasCache.resize(write);
+	g_fontCacheActiveCount.store(static_cast<uint32_t>(g_fontAtlasCache.size()), std::memory_order_release);
+	ReleaseSRWLockExclusive(&g_fontCacheLock);
+	doomed.clear();
+}
+
+void InvalidateFontAtlasCache(const void *devPtr)
+{
+	std::vector<std::shared_ptr<FontAtlasCore>> doomed;
+	AcquireSRWLockExclusive(&g_fontCacheLock);
+	size_t write = 0;
+	for (size_t i = 0; i < g_fontAtlasCache.size(); ++i) {
+		if (!devPtr || g_fontAtlasCache[i].key.dev == devPtr) {
+			if (g_fontAtlasCache[i].core) g_fontAtlasCache[i].core->MarkInvalidated();
+			doomed.push_back(std::move(g_fontAtlasCache[i].core));
+		} else {
+			if (write != i) g_fontAtlasCache[write] = std::move(g_fontAtlasCache[i]);
+			++write;
+		}
+	}
+	g_fontAtlasCache.resize(write);
+	g_fontCacheActiveCount.store(static_cast<uint32_t>(g_fontAtlasCache.size()), std::memory_order_release);
+	ReleaseSRWLockExclusive(&g_fontCacheLock);
+	doomed.clear();
+	if (!devPtr) g_sharedGlyphDib.ReleaseAll();
+}
+
+void TrimIdleFontAtlasCache(const void *devPtr)
+{
+	if (g_fontCacheActiveCount.load(std::memory_order_acquire) == 0u) return;
+	std::vector<std::shared_ptr<FontAtlasCore>> doomed;
+	AcquireSRWLockExclusive(&g_fontCacheLock);
+	size_t write = 0;
+	for (size_t i = 0; i < g_fontAtlasCache.size(); ++i) {
+		const bool matchDev = (!devPtr || g_fontAtlasCache[i].key.dev == devPtr);
+		if (matchDev && g_fontAtlasCache[i].core.use_count() == 1) {
+			doomed.push_back(std::move(g_fontAtlasCache[i].core));
+		} else {
+			if (write != i) g_fontAtlasCache[write] = std::move(g_fontAtlasCache[i]);
+			++write;
+		}
+	}
+	g_fontAtlasCache.resize(write);
+	g_fontCacheActiveCount.store(static_cast<uint32_t>(g_fontAtlasCache.size()), std::memory_order_release);
+	ReleaseSRWLockExclusive(&g_fontCacheLock);
+	doomed.clear();
+}
+
+void ReleaseFontAtlasCacheIfOnlyRefs(const void *devPtr, uint32_t remainingRefs)
+{
+	if (!devPtr || g_fontCacheActiveCount.load(std::memory_order_acquire) == 0u) return;
+	std::vector<std::shared_ptr<FontAtlasCore>> doomed;
+	AcquireSRWLockExclusive(&g_fontCacheLock);
+	uint32_t idleTexRefs = 0u;
+	bool hasLiveShared = false;
+	for (const auto &e : g_fontAtlasCache) {
+		if (e.key.dev != devPtr || !e.core) continue;
+		if (e.core.use_count() > 1) { hasLiveShared = true; break; }
+		if (e.core->HasLiveAtlasTex()) ++idleTexRefs;
+	}
+	if (!hasLiveShared && idleTexRefs > 0u && remainingRefs <= idleTexRefs) {
+		size_t write = 0;
+		for (size_t i = 0; i < g_fontAtlasCache.size(); ++i) {
+			if (g_fontAtlasCache[i].key.dev == devPtr && g_fontAtlasCache[i].core.use_count() == 1) {
+				doomed.push_back(std::move(g_fontAtlasCache[i].core));
+			} else {
+				if (write != i) g_fontAtlasCache[write] = std::move(g_fontAtlasCache[i]);
+				++write;
+			}
+		}
+		g_fontAtlasCache.resize(write);
+		g_fontCacheActiveCount.store(static_cast<uint32_t>(g_fontAtlasCache.size()), std::memory_order_release);
+	}
+	ReleaseSRWLockExclusive(&g_fontCacheLock);
+	// Release outside lock: final D11Texture9::Release drops ProxyD3D11Device9::m_ref to 0 cleanly.
+	doomed.clear();
+}
+
 void HookD3DX9FontExports(HMODULE hD3DX)
 {
 	if (!hD3DX) return;
@@ -1280,7 +1103,6 @@ void HookD3DX9FontExports(HMODULE hD3DX)
 		return;
 	const size_t slot = g_hookedFontModCount++;
 	g_hookedFontMods[slot] = hD3DX;
-	// Hook EVERY loaded d3dx9_*.dll independently (e.g. SAMPFUNCS d3dx9_43.dll AND SA-MP d3dx9_25.dll).
 	PatchExportJump5(hD3DX, "D3DXCreateFontA", kFontCreateThunksA[slot],
 	                 reinterpret_cast<void **>(&g_origCreateFontA[slot]));
 	PatchExportJump5(hD3DX, "D3DXCreateFontW", kFontCreateThunksW[slot],

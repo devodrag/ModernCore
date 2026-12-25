@@ -838,7 +838,7 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
+	const bool firstStatic = !m_savedMainCmd && owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
 	                         !owner->IsMainBackBuffer() && ((owner->Desc().Usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)) == 0);
 	if (firstStatic && m_presenter.EnqueueStaticTexUpload(owner, tex, subres, x, y, w, h, data, rowPitch, bytes, isBC)) {
 		if (!m_savedMainCmd && owner) {
@@ -919,7 +919,7 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		m_replayBlocks.current |= ReplayBlockTrace::Texture;
 	}
 	ApiLockGuard lock(&m_apiLock);
-	const bool firstStatic = owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
+	const bool firstStatic = !m_savedMainCmd && owner && !owner->WasUploadedOnce() && !owner->IsGpuWritten() &&
 	                         !owner->IsMainBackBuffer() && ((owner->Desc().Usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET)) == 0);
 	if (firstStatic && m_presenter.EnqueueStaticTexUploadConverted(owner, tex, subres, srcFmt, x, y, w, h, src, srcPitch)) {
 		if (!m_savedMainCmd && owner) {
@@ -1378,6 +1378,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	} else if (TryReadbackFromOffscreenIso(surf, w, h, rbPitch, rbDst, ok, times)) {
 		path = SurfaceReadPath::Isolated;
 	} else if (needFlush) {
+		if (m_offscreenDirty) FlushOffscreenCmdIfDirty();
 		path = SurfaceReadPath::Submit;
 		struct SyncRbCtx {
 			D3D11Presenter  *pres;

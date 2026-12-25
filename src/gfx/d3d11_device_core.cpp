@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "font_atlas.h"
 #include "live_res_snapshot.h"
 #include "d3d11_formats.h"
 #include "front_buffer.h"
@@ -41,13 +42,13 @@ ProxyD3D11Device9::ProxyD3D11Device9(IDirect3D9 *parentD3D, HWND hwnd, const D3D
 	if (m_parentD3D) m_parentD3D->AddRef();
 	m_createParams = { adapter, devType, hwnd, behaviorFlags };
 	m_gamma        = MakeIdentityGammaRamp();
-	InitDefaultState();
+	InitDefaultState(); RegisterFontAtlasCacheDevice(this);
 }
 
 ProxyD3D11Device9::~ProxyD3D11Device9()
 {
 	g_externalD3DCursorVisible.store(false, std::memory_order_release);
-	m_mapReserve.Stop();
+	UnregisterFontAtlasCacheDevice(this); m_mapReserve.Stop();
 	m_presenter.Drain();
 	DiscardAsyncUploads();
 	FlushPendingCpuTrims(0);
@@ -507,6 +508,7 @@ ULONG STDMETHODCALLTYPE ProxyD3D11Device9::Release()
 {
 	const ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
 	if (r == 0) DestroyReleasedDevice(this);
+	else ReleaseFontAtlasCacheIfOnlyRefs(this, r);
 	return r;
 }
 
@@ -659,7 +661,7 @@ void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 {
 	// Called while RenderThread is stopped, BEFORE creating the replacement D3D11Device,
 	// so the dead device's refcount drops to zero and releases 32-bit VA/driver memory first.
-	RawByteBufTrim();
+	RawByteBufTrim(); InvalidateFontAtlasCache(this);
 	ClearTex2DPool();
 	LivePtrArray<D11Texture9> texs; LivePtrArray<D11CubeTexture9> cubes;
 	LivePtrArray<D11VertexBuffer9> vbs; LivePtrArray<D11IndexBuffer9> ibs;
@@ -767,7 +769,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		m_savedMainCmd = nullptr;
 		m_mainColorCopied = false;
 		if (m_curCmd) { m_curCmd->ReleaseRetained(); m_curCmd->Reset(0u); m_curCmd = nullptr; m_curSlot = -1; }
-		m_offscreenCmd.ReleaseRetained(); m_offscreenCmd.Reset(0u); m_offscreenDirty = false;
+		m_offscreenCmd.ReleaseRetained(); m_offscreenCmd.Reset(0u); m_offscreenDirty = false; m_offscreenNeedsStaticDrain = false;
 		m_skinnedArenaSlices.clear(); m_worldTextArenaSlices.clear();
 		for (int i = 0; i < kSamplerCount; ++i) m_tex[i] = nullptr;
 		for (int i = 0; i < 4; ++i) { m_vb[i] = nullptr; m_vbOff[i] = m_vbStride[i] = 0; }
@@ -1054,7 +1056,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 			        "(idleCPU=%zuKB pendingCPU=%lluKB pooledTexEst=%lluKB arenaFreed=%zuKB)",
 			        freeVa, staging >> 10, m_pendingCpuTrimBytes >> 10, pooled >> 10, freedArena >> 10);
 			FlushPendingCpuTrims(0u);
-			RawByteBufTrim();
+			RawByteBufTrim(); TrimIdleFontAtlasCache(this);
 			m_recentUploads.Trim();
 			m_presenter.RequestReadbackTrim();
 			m_presenter.RequestDxgiTrim();
@@ -1324,6 +1326,7 @@ void ProxyD3D11Device9::FlushArenaIfNearFull(uint32_t incomingBytes)
 	const size_t watermark = canPreserve ? (8u * 1024u * 1024u) : kMidFrameUploadBytes;
 	if (m_curCmd->ArenaBytes() + incomingBytes + 64u <= watermark)
 		return;
+	if (m_offscreenDirty) FlushOffscreenCmdIfDirty();
 	if (!canPreserve)
 		LogInfo("FlushArenaIfNearFull: flushing %zu KB arena mid-load", m_curCmd->ArenaBytes() / 1024u);
 	SyncHeldDeviceRefs(); m_presenter.SubmitSlot(m_curSlot, nullptr, m_mainColor ? m_mainColor->Rtv() : nullptr,
