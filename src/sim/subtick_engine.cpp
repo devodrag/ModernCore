@@ -3,6 +3,7 @@
 #include "renderer_opt.h"
 #include "../core/debug_activity.h"
 #include "subtick_policy.h"
+#include "subtick_game_process_bypass.h"
 #include "interop_chain.h"
 #include "subtick_scroll.h"
 #include "decoupled_loop.h"
@@ -172,6 +173,8 @@ void ReportChainRefusal(bool &reported, const char *name, uintptr_t site, uintpt
 }
 
 int             g_inHookedIdle = 0, g_inGpEventGuard = 0, g_bypassedIdleFrames = 0;
+void           *g_stockGameProcStub = nullptr; // [SimThread] W^X stub bypassing foreign 0x53BEE0 detours on renderless subticks
+bool            g_loggedGameProcBypass = false; // [SimThread]
 std::atomic<bool>    &g_subtickActive     = mc::SubtickFlags().active;
 std::atomic<bool>    &g_subtickExiting    = mc::SubtickFlags().exiting;
 std::atomic<bool>    &g_subtickDownsample = mc::SubtickFlags().downsample;
@@ -1019,6 +1022,40 @@ bool InstallIdleAudioObserver(uintptr_t site = gta::kIdleAudioServiceCall)
 	return false;
 }
 
+uintptr_t ResolveSubtickGameProcessFn()
+{
+	uint8_t bytes[11]{};
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(kGameProcessFn), bytes, sizeof(bytes)))
+		return kGameProcessFn;
+	const GameProcessPrologueKind kind = ClassifyGameProcessPrologue(bytes);
+	if (kind != GameProcessPrologueKind::HookedDetour5 && kind != GameProcessPrologueKind::HookedDetour6)
+		return kGameProcessFn;
+	if (!IsExecutableCodeAddr(ReadRel32Target(kCallUpdatePads, 0xE8u)))
+		return kGameProcessFn;
+	if (!g_stockGameProcStub) {
+		void *mem = VirtualAlloc(nullptr, 64u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+		if (!mem) return kGameProcessFn;
+		const uintptr_t stubAddr = reinterpret_cast<uintptr_t>(mem);
+		BuildStockGameProcessStub(static_cast<uint8_t *>(mem), stubAddr, kGameProcessFn + kGameProcessResumeOffset);
+		DWORD oldProt = 0;
+		if (!VirtualProtect(mem, 64u, PAGE_EXECUTE_READ, &oldProt)) {
+			VirtualFree(mem, 0u, MEM_RELEASE);
+			return kGameProcessFn;
+		}
+		FlushInstructionCache(GetCurrentProcess(), mem, kStockGameProcessStubSize);
+		g_stockGameProcStub = mem;
+	}
+	if (!g_loggedGameProcBypass) {
+		g_loggedGameProcBypass = true;
+		const uintptr_t hookTarget = ExtractGameProcessHookTarget(bytes, kGameProcessFn);
+		char target[160]{};
+		DescribeChainTarget(reinterpret_cast<const void *>(hookTarget), target, sizeof(target));
+		LogInfo("SubtickEngine: CGame::Process (0x53BEE0) hooked by %s -> renderless subticks bypass foreign entry hook via stock prologue",
+		        target);
+	}
+	return reinterpret_cast<uintptr_t>(g_stockGameProcStub);
+}
+
 void RunSimOnlyIdle()
 {
 	const int64_t start = StartDebugTimer();
@@ -1029,9 +1066,9 @@ void RunSimOnlyIdle()
 	g_inSimOnlyTick.store(true, std::memory_order_release);
 	__try {
 		CallForeignSafe(kTimerUpdateFn, nullptr);
-		// Call stock CGame::Process during renderless subticks so 0x53E981 detours (MoonLoader, SAMPFUNCS,
-		// Amazing/Arizona UI & plugin-sdk gameProcessEvent) run once per Present() in origIdle() with zero duplicate draw queues.
-		CallForeignSafe(kGameProcessFn, nullptr);
+		// Call stock CGame::Process during renderless subticks so 0x53E981 AND 0x53BEE0 detours (MoonLoader, SAMPFUNCS,
+		// Amazing/Arizona vorbisfile+core.asi & plugin-sdk gameProcessEvent) run once per Present() in origIdle().
+		CallForeignSafe(ResolveSubtickGameProcessFn(), nullptr);
 		const int64_t nowAudio = QpcNow();
 		if (ShouldRunSubtickAudioService(nowAudio, g_lastAudioServiceQpc, g_qpcFreq)) {
 			const int64_t audioStart = StartDebugTimer();
@@ -1372,6 +1409,8 @@ void ShutdownSubtickEngine()
 	if (g_waitTimer) { CloseHandle(g_waitTimer); g_waitTimer = nullptr; }
 	if (g_ntTimerBoosted && g_ntSetTimerRes) { ULONG cur = 0; g_ntSetTimerRes(5000, FALSE, &cur); g_ntTimerBoosted = false; }
 	if (g_timerBoosted) { timeEndPeriod(1); g_timerBoosted = false; }
+	if (g_stockGameProcStub) { VirtualFree(g_stockGameProcStub, 0u, MEM_RELEASE); g_stockGameProcStub = nullptr; }
+	g_loggedGameProcBypass = false;
 	g_subtickPaceSleepQpc = 0; g_installed = false;
 }
 bool IsSubtickEngineInstalled() { return g_installed; }
