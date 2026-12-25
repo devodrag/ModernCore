@@ -266,6 +266,12 @@ void TestPedTick100AndCbugInvariantsPreserved()
 	Check(mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 180000LL, 80000LL, probe),
 	      "#31220 PedTick=100 heavy 8ms subtick must stay suppressed");
 	probe = 0u;
+	Check(mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 125000LL, 54000LL, probe),
+	      "#308 PedTick=100 heavy 5.4ms subtick on 12.5ms frame (>=40% full frame) must stay suppressed");
+	probe = 0u;
+	Check(!mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 190000LL, 46000LL, probe),
+	      "#259 PedTick=100 4.6ms subtick on 19ms crowd frame (<40% full frame) must still run");
+	probe = 0u;
 	Check(!mc::sim::IsSubtickTooHeavyForCpuBound(100u, 100u, simInt, renInt, 180000LL, 20000LL, probe),
 	      "PedTick=100 lightweight 2ms subtick on 18ms GPU/Scene frame must still run");
 

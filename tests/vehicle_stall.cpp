@@ -462,6 +462,34 @@ bool CheckSingleFreezeKeepsPedTickOff()
 	       PedTickEngages(200000, [](int) { return int64_t{ 22000 }; });
 }
 
+bool CheckCpuBoundPedLatchNoSelfLockIssue308()
+{
+	// Issue #308 (#401463): once CpuBoundPedLatch engages on a transient spike, subticks themselves
+	// depress full-frame MeasuredSimHz() below 85 Hz on a 94 Hz (10.6 ms) scene. The latch must exit
+	// cleanly after the 2.5 s hold when full frames are <= 11.0 ms instead of self-locking forever,
+	// while still staying locked during genuinely slow alternating 18 ms / 8 ms (77 Hz) crowds.
+	constexpr int64_t kFreq = 1000000LL;
+	mc::sim::CpuBoundPedLatch latch{};
+	int64_t t = 0;
+	for (int i = 0; i < 3; ++i, t += 22000)
+		latch.Update(t, kFreq, 22000, 100u, 100u, 90.0f, false);
+	if (!latch.active) return false;
+	for (int i = 0; i < 120; ++i, t += 13000) {
+		const int64_t work = (i & 1) ? 18000 : 8000;
+		if (!latch.Update(t, kFreq, work, 100u, 100u, 77.0f, false)) return false;
+	}
+	// After the crowd clears to 10.6 ms (94 Hz natural full frames), subticks keep measHz depressed at 82 Hz
+	// while active, and one 500 ms window after exit still reports stale 82 Hz before rebounding to 94 Hz.
+	int64_t exitAt = -1;
+	for (int i = 0; i < 400; ++i, t += 10600) {
+		const float hz = (exitAt < 0 || (t - exitAt) < 500000) ? 82.0f : 94.0f;
+		const bool on = latch.Update(t, kFreq, 10600, 100u, 100u, hz, false);
+		if (!on && exitAt < 0) exitAt = t;
+		if (on && exitAt >= 0) return false; // Must not re-trigger on the stale 500 ms window after exit!
+	}
+	return exitAt >= 0 && !latch.active;
+}
+
 bool CheckPassthroughNoSkeletonLivePose(Fixture f)
 {
 	// Amazing Online / RetainedDynamic=0: Skin=0 so RegisterLocalPedSkeleton is never called (g_reg.clump == nullptr).
@@ -575,6 +603,7 @@ int main()
 	errors += !CheckPedExitBoneDeltaHandoff();
 	errors += !CheckCpuBoundPedLatchNoFlap();
 	errors += !CheckSingleFreezeKeepsPedTickOff();
+	errors += !CheckCpuBoundPedLatchNoSelfLockIssue308();
 	errors += !CheckPassthroughNoSkeletonLivePose(Fixture{});
 	std::printf("vehicle_stall errors=%d\n", errors);
 	return errors != 0;

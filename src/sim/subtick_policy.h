@@ -118,7 +118,8 @@ inline bool IsSubtickTooHeavyForCpuBound(uint32_t targetSimHz, uint32_t effBaseH
 		return false;
 	bool heavy = false;
 	if (targetSimHz <= effBaseHz) {
-		heavy = (emaSubDurQpc >= (simInterval * 7LL) / 10LL);
+		heavy = (emaSubDurQpc >= (simInterval * 7LL) / 10LL) ||
+		        (lastFullIdleDurQpc > renderInterval && emaSubDurQpc * 5LL >= lastFullIdleDurQpc * 2LL);
 	} else if (lastFullIdleDurQpc > renderInterval) {
 		const int64_t renderCap = (renderInterval * 4LL) / 10LL;
 		const int64_t idleCap   = (lastFullIdleDurQpc * 55LL) / 100LL;
@@ -210,12 +211,11 @@ struct CpuBoundPedLatch {
 		}
 		const int64_t basePer = qpcFreq / static_cast<int64_t>(effBaseHz);
 		const int64_t slowThr = (basePer * 6LL) / 5LL;   // 1.20 * basePeriod (12.0 ms @ 100 Hz)
-		const int64_t fastThr = (basePer * 19LL) / 20LL; // 0.95 * basePeriod (9.5 ms @ 100 Hz)
+		const int64_t fastThr = (basePer * 11LL) / 10LL; // 1.10 * basePeriod (11.0 ms @ 100 Hz -> >= 91 Hz natural world)
 		const float   refHz   = static_cast<float>((std::min)(effPedHz, effBaseHz));
 		const bool    durSlow = (lastFullIdleDurQpc > slowThr);
-		const bool    durFast = (lastFullIdleDurQpc > 0 && lastFullIdleDurQpc < fastThr);
+		const bool    durFast = (lastFullIdleDurQpc > 0 && lastFullIdleDurQpc <= fastThr);
 		const bool    hzSlow  = (measHz > 1.0f && measHz < refHz * 0.85f);
-		const bool    hzOk    = (measHz <= 1.0f || measHz >= refHz * 0.95f);
 
 		if (durSlow) {
 			fastStreak = 0u;
@@ -227,16 +227,18 @@ struct CpuBoundPedLatch {
 
 		// One freeze (Alt+Enter, a cold shader) drags measHz down for a whole 500 ms window. Enter on measHz
 		// only when the next window is slow too, or every freeze turns PedTick on for 3 s.
-		if (!hzSlow) hzSlowSinceQpc = 0;
+		// Never re-latch or block exit on measHz while active: DecoupledLoop::MeasuredSimHz() excludes subticks,
+		// so our own subticks depress measHz below 85% and would trap the latch ON forever (#308).
+		if (active || !hzSlow) hzSlowSinceQpc = 0;
 		else if (hzSlowSinceQpc == 0) hzSlowSinceQpc = nowQpc;
-		const bool hzStaysSlow = hzSlow && (active || nowQpc - hzSlowSinceQpc >= (qpcFreq * 650LL) / 1000LL);
+		const bool hzStaysSlow = !active && hzSlow && (nowQpc - hzSlowSinceQpc >= (qpcFreq * 650LL) / 1000LL);
 
 		const bool slowSignal = (slowStreak >= 3u) || hzStaysSlow || budgetClamped;
 		if (slowSignal || (active && durSlow)) {
 			active       = true;
 			fastStreak   = 0u;
 			holdUntilQpc = nowQpc + (qpcFreq * 2500LL) / 1000LL; // 2.5 s hold prevents periodic lap flapping
-		} else if (active && nowQpc >= holdUntilQpc && fastStreak >= 30u && hzOk) {
+		} else if (active && nowQpc >= holdUntilQpc && fastStreak >= 30u) {
 			active     = false;
 			slowStreak = 0u;
 		}
