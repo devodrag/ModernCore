@@ -371,6 +371,7 @@ private:
 		uint16_t                  bucketId;
 		uint8_t                   cullMode;
 		uint8_t                   carShader;
+		uint8_t                   worldLit;
 		ID3D11ShaderResourceView *singleSrv;
 		ID3D11ShaderResourceView *envSrv;
 	};
@@ -386,6 +387,7 @@ private:
 		uint16_t                  bucketId;
 		uint8_t                   cullMode;
 		uint8_t                   carShader;
+		uint8_t                   worldLit;
 		ID3D11ShaderResourceView *singleSrv;
 		ID3D11ShaderResourceView *envSrv;
 		uint32_t                  mergedBase;

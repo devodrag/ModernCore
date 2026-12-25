@@ -551,7 +551,7 @@ bool RetainedGpuRenderer::BuildCutoutStaticChunks(CompiledRigidBatch &b, const R
 		uint32_t sbIdx = static_cast<uint32_t>(sbs.size());
 		if (!sbs.empty()) {
 			const SuperBucket &last = sbs.back();
-			if (last.cullMode == dr.cullMode && last.carShader == dr.carShader &&
+			if (last.cullMode == dr.cullMode && last.carShader == dr.carShader && last.worldLit == dr.worldLit &&
 			    last.envSrv == dr.envSrv && last.bucketId == dr.bucketId && last.singleSrv == dr.singleSrv) {
 				sbIdx = static_cast<uint32_t>(sbs.size() - 1u);
 			}
@@ -567,6 +567,7 @@ bool RetainedGpuRenderer::BuildCutoutStaticChunks(CompiledRigidBatch &b, const R
 			sb.bucketId  = dr.bucketId;
 			sb.cullMode  = dr.cullMode;
 			sb.carShader = dr.carShader;
+			sb.worldLit  = dr.worldLit;
 			sb.singleSrv = dr.singleSrv;
 			sb.envSrv    = dr.envSrv;
 			sbs.push_back(sb);
@@ -663,7 +664,7 @@ bool RetainedGpuRenderer::BuildTransStaticChunks(CompiledRigidBatch &b, const Re
 		uint32_t sbIdx = static_cast<uint32_t>(sbs.size());
 		if (!sbs.empty()) {
 			const SuperBucket &last = sbs.back();
-			if (last.cullMode == tr.cullMode && last.carShader == tr.carShader &&
+			if (last.cullMode == tr.cullMode && last.carShader == tr.carShader && last.worldLit == tr.worldLit &&
 			    last.envSrv == tr.envSrv && last.bucketId == tr.bucketId && last.singleSrv == tr.singleSrv) {
 				sbIdx = static_cast<uint32_t>(sbs.size() - 1u);
 			}
@@ -679,6 +680,7 @@ bool RetainedGpuRenderer::BuildTransStaticChunks(CompiledRigidBatch &b, const Re
 			sb.bucketId  = tr.bucketId;
 			sb.cullMode  = tr.cullMode;
 			sb.carShader = tr.carShader;
+			sb.worldLit  = tr.worldLit;
 			sb.singleSrv = tr.singleSrv;
 			sb.envSrv    = tr.envSrv;
 			sbs.push_back(sb);
@@ -750,6 +752,7 @@ void RetainedGpuRenderer::DrawStaticSuperBuckets(const FrameCB &baseCb, const st
 	                       (m_shaders.psArrayMergedOpaque != nullptr);
 	const bool msaaCut = m_rtIsMsaa && !opaqueEarlyZ && (ds == m_dsWrite);
 	ID3D11PixelShader *const cutPs = (msaaCut && m_shaders.psArrayMergedCutoutMsaa) ? m_shaders.psArrayMergedCutoutMsaa : m_shaders.psArrayMergedCutout;
+	ID3D11PixelShader *const cutPsUnlit = (msaaCut && m_shaders.psArrayMergedCutoutMsaaUnlit) ? m_shaders.psArrayMergedCutoutMsaaUnlit : m_shaders.psArrayMergedCutoutUnlit;
 	const bool allowSlimCut = !opaqueEarlyZ && (m_shaders.vsMergedCutout != nullptr) && (cutPs != nullptr);
 
 	auto flushRun = [&](uint16_t sbIdx, uint32_t startV, uint32_t vertCnt) {
@@ -759,8 +762,14 @@ void RetainedGpuRenderer::DrawStaticSuperBuckets(const FrameCB &baseCb, const st
 		const bool useSlimOp   = allowSlim && isArrNonCar;
 		const bool useSlimCut  = allowSlimCut && isArrNonCar;
 		if (useSlimOp || useSlimCut) {
-			ID3D11VertexShader *wantVs = useSlimOp ? m_shaders.vsMergedOpaque : m_shaders.vsMergedCutout;
-			ID3D11PixelShader  *wantPs = useSlimOp ? m_shaders.psArrayMergedOpaque : cutPs;
+			const bool useOpUnlit  = useSlimOp && (sb.worldLit == 0u) && (m_shaders.vsMergedOpaqueUnlit != nullptr) &&
+			                         (m_shaders.psArrayMergedOpaqueUnlit != nullptr);
+			const bool useCutUnlit = !useSlimOp && (sb.worldLit == 0u) && (m_shaders.vsMergedCutoutUnlit != nullptr) &&
+			                         (cutPsUnlit != nullptr);
+			ID3D11VertexShader *wantVs = useSlimOp ? (useOpUnlit ? m_shaders.vsMergedOpaqueUnlit : m_shaders.vsMergedOpaque)
+			                                       : (useCutUnlit ? m_shaders.vsMergedCutoutUnlit : m_shaders.vsMergedCutout);
+			ID3D11PixelShader  *wantPs = useSlimOp ? (useOpUnlit ? m_shaders.psArrayMergedOpaqueUnlit : m_shaders.psArrayMergedOpaque)
+			                                       : (useCutUnlit ? cutPsUnlit : cutPs);
 			if (st.curVs != wantVs) {
 				st.curVs = wantVs;
 				m_ctx->VSSetShader(st.curVs, nullptr, 0);
