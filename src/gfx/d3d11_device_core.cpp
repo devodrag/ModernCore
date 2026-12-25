@@ -662,22 +662,24 @@ void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 	LivePtrArray<D11Texture9> texs; LivePtrArray<D11CubeTexture9> cubes;
 	LivePtrArray<D11VertexBuffer9> vbs; LivePtrArray<D11IndexBuffer9> ibs;
 	LivePtrArray<D11VertexShader9> vss; LivePtrArray<D11PixelShader9> pss;
-	LivePtrArray<D11Surface9> shadowSurfs;
+	LivePtrArray<D11Surface9> shadowSurfs, surfs;
 	struct Ctx {
 		ProxyD3D11Device9 *self;
 		LivePtrArray<D11Texture9> *texs; LivePtrArray<D11CubeTexture9> *cubes;
 		LivePtrArray<D11VertexBuffer9> *vbs; LivePtrArray<D11IndexBuffer9> *ibs;
 		LivePtrArray<D11VertexShader9> *vss; LivePtrArray<D11PixelShader9> *pss;
-		LivePtrArray<D11Surface9> *shadowSurfs;
-	} ctx{ this, &texs, &cubes, &vbs, &ibs, &vss, &pss, &shadowSurfs };
+		LivePtrArray<D11Surface9> *shadowSurfs, *surfs;
+	} ctx{ this, &texs, &cubes, &vbs, &ibs, &vss, &pss, &shadowSurfs, &surfs };
 	RunSrwExclusiveSehSafe(&m_liveResLock, [](void *u) {
 		auto *c = static_cast<Ctx *>(u);
 		c->texs->SnapshotFrom(c->self->m_liveTextures); c->cubes->SnapshotFrom(c->self->m_liveCubes);
 		c->vbs->SnapshotFrom(c->self->m_liveVbs);       c->ibs->SnapshotFrom(c->self->m_liveIbs);
 		c->vss->SnapshotFrom(c->self->m_liveVs);        c->pss->SnapshotFrom(c->self->m_livePs);
 		c->shadowSurfs->SnapshotFrom(c->self->m_liveShadowSurfs, true);
+		c->surfs->SnapshotFrom(c->self->m_liveSurfs);
 	}, &ctx);
 	for (auto *s : shadowSurfs) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	for (auto *s : surfs)       s->RebuildForNewDevice(nullptr);
 	for (auto *t : texs)        t->RebuildForNewDevice(nullptr, nullptr);
 	for (auto *c : cubes)       c->RebuildForNewDevice(nullptr, nullptr);
 	for (auto *b : vbs)         b->RebuildForNewDevice(nullptr);
@@ -685,7 +687,8 @@ void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 	for (auto *s : vss)         s->RebuildForNewDevice(nullptr);
 	for (auto *s : pss)         s->RebuildForNewDevice(nullptr);
 	texs.ReleaseAll(); cubes.ReleaseAll(); vbs.ReleaseAll(); ibs.ReleaseAll();
-	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll();
+	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll(); surfs.ReleaseAll();
+	m_deferQueue.FlushAll();
 }
 
 void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
@@ -695,23 +698,25 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 	LivePtrArray<D11Texture9> texs; LivePtrArray<D11CubeTexture9> cubes;
 	LivePtrArray<D11VertexBuffer9> vbs; LivePtrArray<D11IndexBuffer9> ibs;
 	LivePtrArray<D11VertexShader9> vss; LivePtrArray<D11PixelShader9> pss;
-	LivePtrArray<D11Surface9> shadowSurfs;
+	LivePtrArray<D11Surface9> shadowSurfs, surfs;
 	struct Ctx {
 		ProxyD3D11Device9 *self;
 		LivePtrArray<D11Texture9> *texs; LivePtrArray<D11CubeTexture9> *cubes;
 		LivePtrArray<D11VertexBuffer9> *vbs; LivePtrArray<D11IndexBuffer9> *ibs;
 		LivePtrArray<D11VertexShader9> *vss; LivePtrArray<D11PixelShader9> *pss;
-		LivePtrArray<D11Surface9> *shadowSurfs;
-	} ctx{ this, &texs, &cubes, &vbs, &ibs, &vss, &pss, &shadowSurfs };
+		LivePtrArray<D11Surface9> *shadowSurfs, *surfs;
+	} ctx{ this, &texs, &cubes, &vbs, &ibs, &vss, &pss, &shadowSurfs, &surfs };
 	RunSrwExclusiveSehSafe(&m_liveResLock, [](void *u) {
 		auto *c = static_cast<Ctx *>(u);
 		c->texs->SnapshotFrom(c->self->m_liveTextures); c->cubes->SnapshotFrom(c->self->m_liveCubes);
 		c->vbs->SnapshotFrom(c->self->m_liveVbs);       c->ibs->SnapshotFrom(c->self->m_liveIbs);
 		c->vss->SnapshotFrom(c->self->m_liveVs);        c->pss->SnapshotFrom(c->self->m_livePs);
 		c->shadowSurfs->SnapshotFrom(c->self->m_liveShadowSurfs, true);
+		c->surfs->SnapshotFrom(c->self->m_liveSurfs);
 	}, &ctx);
 	for (auto *s : shadowSurfs) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
-	uint32_t okTex = 0, okBuf = 0, okShd = 0;
+	uint32_t okTex = 0, okBuf = 0, okShd = 0, okSurf = 0;
+	for (auto *s : surfs) if (s->RebuildForNewDevice(dev)) ++okSurf;
 	for (auto *s : vss) if (s->RebuildForNewDevice(dev)) ++okShd;
 	for (auto *s : pss) if (s->RebuildForNewDevice(dev)) ++okShd;
 	for (auto *b : vbs) if (b->RebuildForNewDevice(dev)) ++okBuf;
@@ -744,10 +749,10 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 		}
 	}
 	okTex += texCtx.ok;
-	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu blank=%u buf=%u/%zu shd=%u/%zu shadowCleared=%zu aborted=%d)",
-	        okTex, texs.size() + cubes.size(), texCtx.blank, okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size(), texCtx.aborted ? 1 : 0);
+	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu blank=%u surf=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu aborted=%d)",
+	        okTex, texs.size() + cubes.size(), texCtx.blank, okSurf, surfs.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size(), texCtx.aborted ? 1 : 0);
 	texs.ReleaseAll(); cubes.ReleaseAll(); vbs.ReleaseAll(); ibs.ReleaseAll();
-	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll();
+	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll(); surfs.ReleaseAll();
 }
 
 HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
@@ -773,6 +778,9 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 		if (m_blitTmpTex) { m_blitTmpTex->Release(); m_blitTmpTex = nullptr; }
 		m_blitTmpW = m_blitTmpH = 0u; m_blitTmpFmt = DXGI_FORMAT_UNKNOWN;
 		m_mapReserve.Stop();
+		if (m_curRT) { m_curRT->ReleasePrivate(); m_curRT = nullptr; }
+		if (m_curDS) { m_curDS->ReleasePrivate(); m_curDS = nullptr; }
+		m_effectiveDS = nullptr;
 		m_deferQueue.FlushAll();
 		if (m_mainColor) m_mainColor->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 		if (m_mainDepth) m_mainDepth->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);

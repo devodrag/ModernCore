@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "d3d11_formats.h"
 #include "../core/debug_session.h"
 #include "front_buffer.h"
 #include "../core/config.h"
@@ -684,6 +685,80 @@ bool ProxyD3D11Device9::TryRenameTexForMidFrameOverwrite(D11Surface9 *owner, ID3
 		if (m_tex[s] == t) cmd.Emit(CmdOp::SetTexture, CmdSetTexture{ s, curSrv, newTex, 0u });
 	}
 	tex = newTex;
+	return true;
+}
+
+void D11Surface9::ResetDeviceViews(ID3D11Texture2D *newTex, ID3D11RenderTargetView *newRtv,
+                                   ID3D11DepthStencilView *newDsv, ID3D11ShaderResourceView *newSrv)
+{
+	if (newTex) newTex->AddRef();
+	if (newRtv) newRtv->AddRef();
+	if (newDsv) newDsv->AddRef();
+	if (newSrv) newSrv->AddRef();
+	if (m_tex)   m_tex->Release();
+	if (m_rtv)   m_rtv->Release();
+	if (m_dsv)   m_dsv->Release();
+	if (m_roDsv) { m_roDsv->Release(); m_roDsv = nullptr; }
+	if (m_srv)   m_srv->Release();
+	m_tex = newTex; m_rtv = newRtv; m_dsv = newDsv; m_srv = newSrv;
+	if (!newTex) {
+		if (m_shadowDeviceGen != 0u && m_dev) m_dev->UnregisterLiveShadowSurf(this);
+		m_pooledShadow = false;
+		m_shadowDeviceGen = 0u;
+	} else if (m_dsv && m_srv && m_dev) {
+		m_roDsv = m_dev->CreateLevelDsv(m_tex, m_desc.Format, m_subresource, true);
+	}
+	m_gpuWritten = false;
+}
+
+bool D11Surface9::RebuildForNewDevice(ID3D11Device *dev)
+{
+	ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	m_sampleCount = 1u;
+	if (!dev || !m_dev) return false;
+	const bool isRt = (m_desc.Usage & D3DUSAGE_RENDERTARGET) != 0u;
+	const bool isDs = (m_desc.Usage & D3DUSAGE_DEPTHSTENCIL) != 0u;
+	if (!isRt && !isDs) return false;
+	const UINT w = (std::max)(1u, m_desc.Width), h = (std::max)(1u, m_desc.Height);
+	const FormatInfo fi = GetFormatInfo(m_desc.Format, isRt, w, h);
+	const DXGI_FORMAT texFmt = isDs ? (fi.isDepth ? fi.texFmt : DXGI_FORMAT_R32G8X24_TYPELESS) : fi.texFmt;
+	const UINT msaaCount = m_dev->ResolveMsaaSampleCount(m_desc.MultiSampleType, m_desc.MultiSampleQuality, texFmt);
+	const bool isMsaa = (msaaCount > 1u);
+	D3D11_TEXTURE2D_DESC td{ w, h, 1u, 1u, texFmt, { msaaCount, 0u }, D3D11_USAGE_DEFAULT,
+	                         isDs ? static_cast<UINT>(D3D11_BIND_DEPTH_STENCIL)
+	                              : static_cast<UINT>(D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE), 0u, 0u };
+	ID3D11Texture2D *tex = nullptr;
+	if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex)) || !tex) return false;
+	if (isDs) {
+		D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
+		dsvd.Format = fi.isDepth ? fi.dsvFmt : DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+		dsvd.ViewDimension = isMsaa ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
+		ID3D11DepthStencilView *dsv = nullptr;
+		if (FAILED(dev->CreateDepthStencilView(tex, &dsvd, &dsv)) || !dsv) { tex->Release(); return false; }
+		ResetDeviceViews(tex, nullptr, dsv, nullptr);
+		m_sampleCount = msaaCount;
+		dsv->Release(); tex->Release();
+		return true;
+	}
+	D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
+	rtvd.Format = (fi.rtvFmt != DXGI_FORMAT_UNKNOWN) ? fi.rtvFmt : fi.texFmt;
+	rtvd.ViewDimension = isMsaa ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+	srvd.Format = fi.srvFmt;
+	srvd.ViewDimension = isMsaa ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+	if (!isMsaa) srvd.Texture2D.MipLevels = 1u;
+	ID3D11RenderTargetView *rtv = nullptr;
+	ID3D11ShaderResourceView *srv = nullptr;
+	if (FAILED(dev->CreateRenderTargetView(tex, &rtvd, &rtv)) || !rtv ||
+	    FAILED(dev->CreateShaderResourceView(tex, &srvd, &srv)) || !srv) {
+		if (srv) srv->Release();
+		if (rtv) rtv->Release();
+		tex->Release();
+		return false;
+	}
+	ResetDeviceViews(tex, rtv, nullptr, srv);
+	m_sampleCount = msaaCount;
+	srv->Release(); rtv->Release(); tex->Release();
 	return true;
 }
 

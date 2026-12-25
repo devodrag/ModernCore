@@ -215,8 +215,13 @@ D11Surface9::D11Surface9(ProxyD3D11Device9 *dev, IUnknown *ownerContainer, ID3D1
 	m_keepCpuBuf = m_needsCpuConv && (IsBlockCompressedD3D9Format(m_desc.Format) || m_desc.Format == D3DFMT_L16);
 	if (m_dsv && m_srv && m_tex && m_dev)
 		m_roDsv = m_dev->CreateLevelDsv(m_tex, m_desc.Format, m_subresource, true);
-	if (!m_owner && !m_isMainBB && !m_isMainDS && !m_internalOwned && m_dev)
+	if (!m_owner && !m_isMainBB && !m_isMainDS && !m_internalOwned && m_dev) {
 		m_dev->AddRef();
+		if (m_tex && (m_desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) != 0u) {
+			m_liveStandalone = true;
+			m_dev->RegisterLiveSurf(this);
+		}
+	}
 }
 
 D11Surface9::~D11Surface9()
@@ -233,6 +238,7 @@ D11Surface9::~D11Surface9()
 		m_dcBmp = nullptr;
 	}
 	if (m_dev) {
+		if (m_liveStandalone) m_dev->UnregisterLiveSurf(this);
 		if (m_shadowDeviceGen != 0u) m_dev->UnregisterLiveShadowSurf(this);
 		if (m_pooledShadow && m_tex && !m_rtv && !m_dsv && m_shadowDeviceGen == m_dev->DeviceGen()) {
 			m_dev->RecycleShadowTex(m_tex, m_srv, m_desc.Width, m_desc.Height, m_shadowFmt);

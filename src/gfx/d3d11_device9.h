@@ -376,6 +376,8 @@ public:
 	uint32_t             DeviceGen() const { return m_deviceGen.load(std::memory_order_acquire); }
 	void                 RegisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.insert(s); ReleaseSRWLockExclusive(&m_liveResLock); }
 	void                 UnregisterLiveShadowSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveShadowSurfs.erase(s); ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 RegisterLiveSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveSurfs.insert(s); ReleaseSRWLockExclusive(&m_liveResLock); }
+	void                 UnregisterLiveSurf(D11Surface9 *s) { AcquireSRWLockExclusive(&m_liveResLock); m_liveSurfs.erase(s); ReleaseSRWLockExclusive(&m_liveResLock); }
 	float                MeasuredRenderFps() const { return m_presenter.MeasuredRenderFps(); }
 	float                TakeMaxFrameDtMs() { return m_presenter.TakeMaxFrameDtMs(); }
 	uint32_t             TakeReplayCount() { return m_presenter.TakeReplayCount(); }
@@ -872,6 +874,7 @@ private:
 	std::unordered_set<D11VertexShader9 *> m_liveVs;
 	std::unordered_set<D11PixelShader9 *>  m_livePs;
 	std::unordered_set<D11Surface9 *>      m_liveShadowSurfs;
+	std::unordered_set<D11Surface9 *>      m_liveSurfs;
 	std::unordered_map<DWORD, D11VertexDecl9 *> m_fvfDeclCache;
 	std::atomic<uint32_t>                  m_deviceGen{ 1u };
 	void                                 (*m_hostShutdownFn)() = nullptr;

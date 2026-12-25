@@ -73,6 +73,8 @@ bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybrid
 
 bool IsModernIntelGen12Plus(uint32_t did)
 {
+	// Exclude Alder Lake-N / Twin Lake (0x46D0..0x46DF: 16-32 EU 6-15W Atom UHD iGPUs like N95/N100/N150/N305).
+	if ((did & 0xFFF0u) == 0x46D0u) return false;
 	const uint32_t hi = did & 0xFF00u;
 	return hi == 0x9A00u || hi == 0x4600u || hi == 0xA700u || hi == 0x7D00u ||
 	       hi == 0x6400u || hi == 0x5600u || hi == 0xE200u;

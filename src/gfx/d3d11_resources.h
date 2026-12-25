@@ -367,24 +367,8 @@ public:
 		m_tex = newTex; m_srv = newSrv;
 	}
 	void                      ResetDeviceViews(ID3D11Texture2D *newTex, ID3D11RenderTargetView *newRtv,
-	                                           ID3D11DepthStencilView *newDsv, ID3D11ShaderResourceView *newSrv)
-	{
-		if (newTex) newTex->AddRef();
-		if (newRtv) newRtv->AddRef();
-		if (newDsv) newDsv->AddRef();
-		if (newSrv) newSrv->AddRef();
-		if (m_tex)   m_tex->Release();
-		if (m_rtv)   m_rtv->Release();
-		if (m_dsv)   m_dsv->Release();
-		if (m_roDsv) { m_roDsv->Release(); m_roDsv = nullptr; }
-		if (m_srv)   m_srv->Release();
-		m_tex = newTex; m_rtv = newRtv; m_dsv = newDsv; m_srv = newSrv;
-		if (!newTex) {
-			m_pooledShadow = false;
-			m_shadowDeviceGen = 0u;
-		}
-		m_gpuWritten = false;
-	}
+	                                           ID3D11DepthStencilView *newDsv, ID3D11ShaderResourceView *newSrv);
+	bool                      RebuildForNewDevice(ID3D11Device *dev);
 	UINT                      SampleCount() const { return m_sampleCount; }
 	UINT                      Subresource() const { return m_subresource; }
 	const D3DSURFACE_DESC    &Desc() const { return m_desc; }
@@ -426,6 +410,7 @@ private:
 	bool                      m_isMainBB      = false;
 	bool                      m_isMainDS      = false;
 	bool                      m_internalOwned = false;
+	bool                      m_liveStandalone = false;
 	bool                      m_gpuWritten   = false;
 	bool                      m_uploadedOnce = false;
 	bool                      m_keepCpuBuf   = false;

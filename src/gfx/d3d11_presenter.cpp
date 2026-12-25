@@ -796,8 +796,14 @@ bool D3D11Presenter::RecreateDeviceAfterLoss(UINT width, UINT height,
 	const UINT w = (width >= 64u) ? width : ((m_swapW >= 64u) ? m_swapW : 640u);
 	const UINT h = (height >= 64u) ? height : ((m_swapH >= 64u) ? m_swapH : 480u);
 	LogWarn("D3D11Presenter: recreating D3D11 device & swapchain after TDR (%ux%u)", w, h);
+	ID3D11Device *oldDev = m_dev;
+	if (oldDev) oldDev->AddRef();
 	Shutdown();
 	if (beforeInit) beforeInit(beforeInitUser);
+	if (oldDev) {
+		const ULONG rem = oldDev->Release();
+		if (rem > 0u) LogWarn("D3D11Presenter: old D3D11Device still has %lu external ref(s) before recreate", static_cast<unsigned long>(rem));
+	}
 	m_textureLoss.Reset();
 	m_deviceRemoved.store(false, std::memory_order_release);
 	m_needSwapRecreate.store(false, std::memory_order_release);
