@@ -291,7 +291,6 @@ public:
 	void PlaceUserWindow();
 	void OnFullscreenDeactivated();
 	void EnsureTaskbarTab(HWND hwnd, const char *reason, bool logDiag);
-	void FlushRwDirtyStatesIfPending();
 	LPARAM ScaleClientMouseLParam(HWND hwnd, LPARAM lParam) const;
 	void FlushArenaIfNearFull(uint32_t incomingBytes);
 	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_pp; }
@@ -350,7 +349,6 @@ public:
 	using SimViewPublishFn   = void (*)(const D3DMATRIX &simView, const D3DMATRIX &simProj, uint64_t frameId, bool has3DView, int64_t presentStartQpc);
 	using MenuActiveFn       = bool (*)();
 	using GtaCamPosFn        = bool (*)(float outPos[3]);
-	using FlushRwStatesFn    = void (*)();
 
 	struct FrameDrawStats {
 		uint32_t rigid       = 0;
@@ -366,9 +364,8 @@ public:
 	                                          RetainedCallbackFn flushIfLitFn   = nullptr);
 	void                 SetDecoupledCallbacks(D3D11Presenter::LiveViewFn liveViewFn, SimViewPublishFn publishFn,
 	                                           MenuActiveFn menuActiveFn = nullptr);
-	void                 SetGtaHostCallbacks(GtaCamPosFn camPosFn, FlushRwStatesFn flushRwFn) {
-		m_gtaCamPosFn    = camPosFn;
-		m_flushRwStateFn = flushRwFn;
+	void                 SetGtaHostCallbacks(GtaCamPosFn camPosFn) {
+		m_gtaCamPosFn = camPosFn;
 	}
 	void                 SetOverlayCallbacks(D3D11Presenter::OverlayRenderFn renderFn, D3D11Presenter::OverlayShutFn shutFn) {
 		m_presenter.SetOverlayCallbacks(renderFn, shutFn);
@@ -766,7 +763,6 @@ private:
 	SimViewPublishFn          m_simViewPublishFn = nullptr;
 	MenuActiveFn              m_menuActiveFn     = nullptr;
 	GtaCamPosFn               m_gtaCamPosFn      = nullptr;
-	FlushRwStatesFn           m_flushRwStateFn   = nullptr;
 	bool                      m_postFxRasterPending = false; // [DeviceApi]
 	DWORD                     m_resolvingTid    = 0;
 	IDirect3DBaseTexture9    *m_resolvedTex     = nullptr;
@@ -805,7 +801,6 @@ private:
 	ReplayBlockTrace          m_replayBlocks{}; // [SimThread]
 	bool                      m_mainColorDirtyThisFrame  = false;
 	bool                      m_emittedRetainedThisFrame = false;
-	bool                      m_inRwFlush                = false;
 	bool                      m_mainHasStencil           = true;
 	bool                      m_depthViewBlocked         = false; // driver refused the depth views once
 	uint32_t                  m_curPassthroughMotionId   = 0u;

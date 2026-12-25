@@ -1,9 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_state_block.h"
-#include "../core/sentinel.h"
 
 #include <algorithm>
-#include <intrin.h>
 #include <string.h>
 
 namespace mc::gfx {
@@ -203,18 +201,9 @@ void D11StateBlock9::ReleaseRefs()
 	if (m_snap.ps)    { m_snap.ps->ReleasePrivate();    m_snap.ps    = nullptr; }
 }
 
-void ProxyD3D11Device9::FlushRwDirtyStatesIfPending()
-{
-	if (!m_flushRwStateFn || m_recordingSb || m_inRwFlush || __readfsdword(0x24u) != m_simThreadId) return;
-	m_inRwFlush = true;
-	m_flushRwStateFn();
-	m_inRwFlush = false;
-}
-
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp)
 {
 	if (!pp || (type != D3DSBT_ALL && type != D3DSBT_PIXELSTATE && type != D3DSBT_VERTEXSTATE)) return D3DERR_INVALIDCALL;
-	FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	if (m_recordingSb) return D3DERR_INVALIDCALL;
 	auto *sb = new D11StateBlock9(this);
@@ -249,9 +238,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndStateBlock(IDirect3DStateBlock9 
 
 HRESULT ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 {
-	FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
-	if (m_recordingSb) return D3DERR_INVALIDCALL; // The flush above runs a callback that may have started it.
+	if (m_recordingSb) return D3DERR_INVALIDCALL;
 	for (uint32_t s = 0; s < 256u; ++s) {
 		if (HasStateBit256(out.rsMask, s))
 			out.rs[s] = m_rs[s];

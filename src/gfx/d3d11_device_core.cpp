@@ -895,7 +895,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndScene()
 	const bool trace = !s_started.load(std::memory_order_relaxed) &&
 	                   !s_started.exchange(true, std::memory_order_relaxed) && StartupDiagnosticsEnabled();
 	if (trace) LogInfo("DIAG: first EndScene entered detour=%d", m_detourEndScene != nullptr);
-	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	FlushRetainedIfPending();
 	static thread_local bool t_inEndScene = false;
 	if (m_detourEndScene && !t_inEndScene) {
 		void *target = nullptr;
@@ -972,7 +972,7 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 	LARGE_INTEGER tp0{};
 	QueryPerformanceCounter(&tp0); SetSimCpuPhase(kSimPhasePresent);
 	mc::sim::SetRendererOptWidePhase(false);
-	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	FlushRetainedIfPending();
 	// Run FSE mode transitions outside m_apiLock so DXGI's synchronous SendMessage(WM_SIZE/WM_DISPLAYCHANGE)
 	// cannot reenter WndProc while another thread blocks on m_apiLock.
 	if (!m_presenter.IsDeviceRemoved())
@@ -1156,7 +1156,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetBackBuffer(UINT swapChain, UINT 
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Clear(DWORD count, CONST D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
-	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto &cmd = Cmd();
 	if (m_curRT) { cmd.Retain(m_curRT); MarkRtWritten(m_curRT); }
@@ -1218,7 +1218,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 {
 	if (auto *plain = static_cast<D11Surface9 *>(src); plain && dst && !plain->D3DTex())
 		return StretchPlainSurface(plain, srcR, static_cast<D11Surface9 *>(dst), dstR, filter);
-	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	FlushRetainedIfPending();
 	if (!DrainAsyncUploads()) return D3DERR_OUTOFVIDEOMEMORY;
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(src);
@@ -1276,7 +1276,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::ColorFill(IDirect3DSurface9 *surf, CONST RECT *rc, D3DCOLOR col)
 {
 	if (auto *plain = static_cast<D11Surface9 *>(surf); plain && !plain->D3DTex()) return plain->ColorFillCpu(rc, col);
-	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
+	FlushRetainedIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(surf);
 	if (!s) return D3DERR_INVALIDCALL;

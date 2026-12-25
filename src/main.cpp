@@ -428,14 +428,6 @@ bool ReadGtaCamPosBridge(float outPos[3])
 	}
 }
 
-void FlushRwDirtyStatesBridge()
-{
-	if (!mc::SentinelEnv().isGta10US) return;
-	if ((*reinterpret_cast<const uint32_t *>(mc::gta::kRwD3D9DirtyRsCount) |
-	     *reinterpret_cast<const uint32_t *>(mc::gta::kRwD3D9DirtyTssCount)) == 0u) return;
-	reinterpret_cast<void(__cdecl *)()>(mc::gta::kRwD3D9RenderStateFlush)();
-}
-
 void OnMainDeviceShutdown()
 {
 	mc::ui::ShutdownOverlayOnRenderThread();
@@ -470,7 +462,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::ui::SetOverlayCursorContext(dev->GameHwnd(), &IsExternalD3DCursorVisibleBridge);
 	dev->SetOverlayCallbacks(&mc::ui::RenderOverlayOnRenderThread, &mc::ui::ShutdownOverlayOnRenderThread);
 	dev->SetHostShutdownCallback(&OnMainDeviceShutdown);
-	dev->SetGtaHostCallbacks(&ReadGtaCamPosBridge, &FlushRwDirtyStatesBridge);
+	dev->SetGtaHostCallbacks(&ReadGtaCamPosBridge);
 	mc::gfx::SetWndProcFilter(&mc::ui::HandleOverlayWndProc);
 	mc::sim::InstallRefPoolFix();
 	mc::sim::InstallStaticShadowCache();

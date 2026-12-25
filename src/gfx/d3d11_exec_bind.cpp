@@ -30,6 +30,12 @@ bool IsIdentityMat(const D3DMATRIX &m)
 	       fabsf(m._23) < 1e-4f && fabsf(m._31) < 1e-4f && fabsf(m._32) < 1e-4f;
 }
 
+bool IsOrtho2DProj(const D3DMATRIX &p)
+{
+	// Non-identity orthographic projections (ID3DXSprite, ImGui, 2D UI) must not activate 3D world mips or MSAA alpha-test.
+	return fabsf(p._34) < 0.5f && fabsf(p._44) > 0.5f && !IsIdentityMat(p);
+}
+
 bool UpdateCB(ID3D11DeviceContext *ctx, ID3D11Buffer *cb, const void *src, size_t bytes, uint32_t *mapCnt = nullptr)
 {
 	if (!cb) return false;
@@ -627,7 +633,8 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		}
 	}
 	const uint32_t vsMask = useCustomVs ? m_vs->Compiled().samplerMask : 0u;
-	const bool worldTex = g_cfg.worldMips && !isRhw && m_rs[D3DRS_ZENABLE] != 0u && m_curDsv && m_smp[0][D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
+	const bool ortho2d = !isRhw && IsOrtho2DProj(m_proj);
+	const bool worldTex = g_cfg.worldMips && !isRhw && !ortho2d && m_rs[D3DRS_ZENABLE] != 0u && m_curDsv && m_smp[0][D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
 	// The mipped copy is for the world only: a flat draw of the same texture keeps the original texels.
 	const uint8_t texLight = (worldTex && m_tex[0] != m_tex0Bare) ? 1u : 0u;
 	if (texLight != m_wantTexLight) { m_wantTexLight = texLight; m_dirtyFlags |= 0x0100u; }
@@ -834,7 +841,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			(m_rs[D3DRS_ALPHABLENDENABLE] != 0u && m_rs[D3DRS_SRCBLEND] == D3DBLEND_ZERO && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ONE &&
 			 m_rs[D3DRS_BLENDOP] == D3DBLENDOP_ADD && (!m_rs[D3DRS_SEPARATEALPHABLENDENABLE] ||
 			  (m_rs[D3DRS_SRCBLENDALPHA] == D3DBLEND_ZERO && m_rs[D3DRS_DESTBLENDALPHA] == D3DBLEND_ONE && m_rs[D3DRS_BLENDOPALPHA] == D3DBLENDOP_ADD))));
-		const bool useMsaaAt = m_curRtIsMsaa && !m_isVirtualGpu && !isRhw && hasAT && (m_rs[D3DRS_ZENABLE] != 0u) &&
+		const bool useMsaaAt = m_curRtIsMsaa && !m_isVirtualGpu && !isRhw && !ortho2d && hasAT && (m_rs[D3DRS_ZENABLE] != 0u) &&
 		                       (atFn == D3DCMP_GREATER || atFn == D3DCMP_GREATEREQUAL || atFn == D3DCMP_LESS || atFn == D3DCMP_LESSEQUAL);
 		if (noColorWr && !hasAT) {
 			targetPs = nullptr;

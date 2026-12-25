@@ -140,28 +140,16 @@ void TestFault(DWORD flags, const char *name)
 	dev->Release();
 }
 
-// A recording may start from a callback inside Capture, CreateStateBlock and Apply.
+// A recording may start from a callback inside Apply.
 void TestCallbacks(Device *dev)
 {
-	IDirect3DStateBlock9 *saved = nullptr, *other = nullptr, *recorded = nullptr;
+	IDirect3DStateBlock9 *saved = nullptr;
 	const D3DMATRIX one = View(1.0f), two = View(2.0f);
 	g_dev = dev;
 	dev->SetTransform(D3DTS_VIEW, &one);
 	dev->SetRenderState(D3DRS_TEXTUREFACTOR, 1u);
 	Check(SUCCEEDED(dev->CreateStateBlock(D3DSBT_ALL, &saved)) && saved, "a block to reuse");
 	if (!saved) return;
-
-	dev->SetRenderState(D3DRS_TEXTUREFACTOR, 2u);
-	dev->SetGtaHostCallbacks(nullptr, BeginOnce);
-	g_armed = true;
-	Check(saved->Capture() == D3DERR_INVALIDCALL && g_nested == D3D_OK, "Capture fails if its flush starts a recording");
-	Check(SUCCEEDED(dev->EndStateBlock(&recorded)) && recorded, "that recording can be finished");
-	if (recorded) recorded->Release();
-	Check(SUCCEEDED(saved->Apply()) && Factor(dev) == 1u, "the failed Capture keeps the old values");
-	g_armed = true;
-	Check(dev->CreateStateBlock(D3DSBT_ALL, &other) == D3DERR_INVALIDCALL && !other, "CreateStateBlock fails the same way");
-	Check(SUCCEEDED(dev->EndStateBlock(nullptr)), "and leaves the recording open");
-	dev->SetGtaHostCallbacks(nullptr, nullptr);
 
 	dev->SetTransform(D3DTS_VIEW, &two);
 	dev->SetRetainedCallbacks(BeginOnce, nullptr);
