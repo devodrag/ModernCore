@@ -1219,7 +1219,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		if (out.samplerMask != 0u)
 			hlsl += "cbuffer D3D9PsTexLight : register(b4) { float4 psTexLight; };\n"
 			        "float4 _mcTexFix(float4 v, uint b) {\n"
-			        "\tif (b == 1u && psTexLight.x > 0.5f) v.rgb = v.rgb <= 0.0031308f ? v.rgb * 12.92f : 1.055f * pow(abs(v.rgb), 1.0f / 2.4f) - 0.055f;\n"
+			        "\t[branch] if (b == 1u && psTexLight.x > 0.5f) v.rgb = v.rgb <= 0.0031308f ? v.rgb * 12.92f : 1.055f * pow(abs(v.rgb), 1.0f / 2.4f) - 0.055f;\n"
 			        "\tif ((psMeta.w & b) == 0u) return v; float z = 1.0f - v.x; return float4(z, z, z, 1.0f); }\n";
 		std::string psBody; psBody.reserve(body.size() + 1024);
 		psBody += "float4 main(VsToPs inp"; if (usesVFace) psBody += ", bool isFrontFace : SV_IsFrontFace"; if (psWroteDepth) psBody += ", out float _mcDepth : SV_Depth"; psBody += ") : SV_TARGET {\n";

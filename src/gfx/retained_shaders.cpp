@@ -110,6 +110,8 @@ WorldSurface WorldSurfaceFor(GpuDrawItem d, float3 posRel, float3 normal, float3
 
 float4 ShadeWorld(float4 base, WorldSurface surface)
 {
+	// Uniform early-out before gradient ops when no world point lights are bound (cb5 unbound -> worldGrid == 0).
+	[branch] if (worldGrid.z <= 0.0f) return base;
 	// Derivatives of perspective-correct position recover the face normal of prelit roads with no normals.
 	float3 face = cross(ddx(surface.relPos), ddy(surface.relPos));
 	[branch] if (!any(surface.response)) return base;

@@ -379,7 +379,7 @@ cbuffer PsTexLightCB : register(b4) { float4 psTexLight; }; // x: t0 is an sRGB 
 float4 Tex0(float2 uv)
 {
 	float4 t = g_tex0.Sample(g_smp0, uv);
-	if (psTexLight.x > 0.5f) t.rgb = t.rgb <= 0.0031308f ? t.rgb * 12.92f : 1.055f * pow(abs(t.rgb), 1.0f / 2.4f) - 0.055f;
+	[branch] if (psTexLight.x > 0.5f) t.rgb = t.rgb <= 0.0031308f ? t.rgb * 12.92f : 1.055f * pow(abs(t.rgb), 1.0f / 2.4f) - 0.055f;
 	return t;
 }
 
