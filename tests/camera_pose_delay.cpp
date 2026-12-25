@@ -13,9 +13,14 @@ int main()
 	    !Near(mc::input::CameraPoseU(1.0f, true), 0.0f) || !Near(mc::input::CameraPoseU(-0.5f, true), 1.0f) ||
 	    !Near(mc::input::CameraPoseU(3.0f, true), 0.0f))
 		ok = false;
-	// Switched off (/mc ab delay): the displayed pose is always the newest published one.
-	for (float a : { -0.5f, 0.0f, 0.25f, 1.0f, 3.0f })
+	// Switched off (/mc ab delay): both camera and world-entity alpha lock to the newest pose (zero detachment).
+	for (float a : { -0.5f, 0.0f, 0.25f, 1.0f, 3.0f }) {
 		if (!Near(mc::input::CameraPoseU(a, false), 0.0f)) ok = false;
+		if (!Near(mc::input::WorldPoseAlpha(a, false), 1.0f)) ok = false;
+	}
+	if (!Near(mc::input::WorldPoseAlpha(0.25f, true), 0.25f) ||
+	    !Near(mc::input::WorldPoseAlpha(1.5f, true), 1.0f))
+		ok = false;
 	// Same formula the camera uses for a target: u = 0 must reproduce curr, u = 1 must reproduce prev.
 	const float prev[3] = { 10.0f, -4.0f, 2.0f }, curr[3] = { 13.0f, 0.0f, 2.5f };
 	for (int i = 0; i < 3; ++i) {

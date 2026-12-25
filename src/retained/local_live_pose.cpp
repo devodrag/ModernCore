@@ -262,6 +262,7 @@ inline void MatrixToRigidPose(const rw::RwMatrix &m, RigidPose &out) { MatrixToQ
 inline void RigidPoseToMatrix(const RigidPose &p, rw::RwMatrix &m) { RigidPoseToMatrixInternal(p.pos, p.quat, p.scale, p.flipped, m); }
 inline float MapSmoothAlphaPose(float rawA)
 {
+	if (!g_cfg.cameraPoseDelay) return 1.0f;
 	if (rawA <= 0.0f) return 0.0f;
 	return (rawA <= 1.0f) ? rawA : 1.0f;
 }

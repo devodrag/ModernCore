@@ -958,7 +958,7 @@ bool Camera1000Hz::BuildLiveView(D3DMATRIX &outView, float &outSubTickAlpha, flo
 	BuildViewMatrix(pos, right, up, at, outView);
 	if (!IsFiniteMat4(outView) || !isfinite(yaw) || !isfinite(pitch) || !isfinite(roll)) return false;
 	if (useSub && (IsVehicleTarget(sub.mode) || sub.vehicleAttached)) m_rtVehiclePubQpc = sub.publishQpc;
-	outSubTickAlpha = s.snapped ? 1.0f : (std::min)(alpha, 1.0f); outRadarDYaw = WrapPi(yaw - s.currYaw);
+	outSubTickAlpha = s.snapped ? 1.0f : WorldPoseAlpha(alpha, g_cfg.cameraPoseDelay); outRadarDYaw = WrapPi(yaw - s.currYaw);
 	if (s.hasTarget && !s.isFirstPerson && !s.snapped && IsAimingYawLockMode(useSub ? sub.mode : s.mode)) {
 		const float aimDYaw = (useSub && mc::retained::HasLocalLivePose()) ? WrapPi(yaw - cCurrYaw) : outRadarDYaw;
 		m_rtLocalAim[0] = dbgTgt[0]; m_rtLocalAim[1] = dbgTgt[1];
