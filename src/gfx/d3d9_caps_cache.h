@@ -12,19 +12,50 @@ namespace mc::gfx {
 
 class D3D9CapsCache;
 
-// The device only holds IDirect3D9, so Reset and device-loss recovery reach the live cache through this hook.
-inline D3D9CapsCache *&ActiveD3D9CapsCachePtr() noexcept
-{
-	static D3D9CapsCache *active = nullptr;
-	return active;
-}
+// Thread-safe fixed registry of live D3D9CapsCache instances (0 heap allocations).
+// GTA SA calls Direct3DCreate9 twice at startup; tracking all live instances ensures a temporary
+// probe's destruction never disconnects the real ProxyDirect3D9 cache from Reset/TDR invalidation.
+struct D3D9CapsCacheRegistry {
+	static constexpr uint32_t kMaxCaches = 8u;
+	SRWLOCK        lock = SRWLOCK_INIT;
+	D3D9CapsCache *items[kMaxCaches]{};
+
+	static D3D9CapsCacheRegistry &Instance() noexcept
+	{
+		static D3D9CapsCacheRegistry reg;
+		return reg;
+	}
+
+	void Register(D3D9CapsCache *c) noexcept
+	{
+		if (!c) return;
+		AcquireSRWLockExclusive(&lock);
+		for (auto *&slot : items) {
+			if (slot == c) { ReleaseSRWLockExclusive(&lock); return; }
+		}
+		for (auto *&slot : items) {
+			if (!slot) { slot = c; break; }
+		}
+		ReleaseSRWLockExclusive(&lock);
+	}
+
+	void Unregister(D3D9CapsCache *c) noexcept
+	{
+		if (!c) return;
+		AcquireSRWLockExclusive(&lock);
+		for (auto *&slot : items) {
+			if (slot == c) slot = nullptr;
+		}
+		ReleaseSRWLockExclusive(&lock);
+	}
+};
 
 // Thread-safe immutable adapter/format capability cache for ProxyDirect3D9.
 // Eliminates repeated d3d9.dll -> kernel round-trips when d3dx9_*.dll creates textures or fonts (#258 / #398209).
 class D3D9CapsCache {
 public:
-	D3D9CapsCache() noexcept { ActiveD3D9CapsCachePtr() = this; }
-	~D3D9CapsCache() noexcept { if (ActiveD3D9CapsCachePtr() == this) ActiveD3D9CapsCachePtr() = nullptr; }
+	D3D9CapsCache() noexcept { D3D9CapsCacheRegistry::Instance().Register(this); }
+	~D3D9CapsCache() noexcept { D3D9CapsCacheRegistry::Instance().Unregister(this); }
 	D3D9CapsCache(const D3D9CapsCache &) = delete;
 	D3D9CapsCache &operator=(const D3D9CapsCache &) = delete;
 
@@ -214,7 +245,12 @@ private:
 
 inline void InvalidateActiveD3D9CapsCache() noexcept
 {
-	if (D3D9CapsCache *active = ActiveD3D9CapsCachePtr()) active->Invalidate();
+	auto &reg = D3D9CapsCacheRegistry::Instance();
+	AcquireSRWLockShared(&reg.lock);
+	for (D3D9CapsCache *c : reg.items) {
+		if (c) c->Invalidate();
+	}
+	ReleaseSRWLockShared(&reg.lock);
 }
 
 // Per-device cached D3DCAPS9 snapshot invalidated on Reset / device-loss recovery.

@@ -88,10 +88,14 @@ int main()
 		D3DCAPS9 cAfter{};
 		Check(SUCCEEDED(cache.GetDeviceCaps(0, D3DDEVTYPE_HAL, &cAfter, queryCaps)) && capsQueries == 4u, "caps refill after Invalidate");
 		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8, queryFmt) == D3D_OK && fmtQueries == 3u, "fmt refill after Invalidate");
-		// The device holds only IDirect3D9, so Reset reaches the live cache through this hook.
-		Check(ActiveD3D9CapsCachePtr() == &cache, "cache registers itself for Reset invalidation");
+		// The device holds only IDirect3D9, so Reset reaches all live caches through the registry,
+		// even after a temporary Direct3DCreate9 probe cache is created and destroyed.
+		{
+			D3D9CapsCache tempProbe;
+			(void)tempProbe;
+		}
 		InvalidateActiveD3D9CapsCache();
-		Check(SUCCEEDED(cache.GetDeviceCaps(0, D3DDEVTYPE_HAL, &cAfter, queryCaps)) && capsQueries == 5u, "active hook invalidates the live cache");
+		Check(SUCCEEDED(cache.GetDeviceCaps(0, D3DDEVTYPE_HAL, &cAfter, queryCaps)) && capsQueries == 5u, "active hook invalidates the live cache after temp probe teardown");
 	}
 
 	// 2. DeviceCapsCache: caches across calls and invalidates cleanly.
