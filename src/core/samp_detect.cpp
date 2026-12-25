@@ -773,11 +773,10 @@ bool SampSyncLocalPlayer()
 	}
 }
 
-int SampGetR3SpectatingState()
+namespace {
+
+int ReadSampR3SpectatingSeh(const SyncResolved *s) noexcept
 {
-	const SyncResolved *s = EnsureSyncVersionResolved();
-	if (!s || !s->base || !s->ver || s->ver->entryPoint != kSampR3EntryPoint ||
-	    !s->ver->getPlayerPool || !s->ver->getLocalPlayer) return -1;
 	using GetPtrFn = void *(__thiscall *)(void *);
 	__try {
 		void *netGame = *reinterpret_cast<void *const *>(s->base + s->ver->netGame);
@@ -792,6 +791,17 @@ int SampGetR3SpectatingState()
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		return -1;
 	}
+}
+
+} // namespace
+
+int SampGetR3SpectatingState()
+{
+	const SyncResolved *s = EnsureSyncVersionResolved();
+	if (!s || !s->base || !s->ver || s->ver->entryPoint != kSampR3EntryPoint ||
+	    !s->ver->getPlayerPool || !s->ver->getLocalPlayer) return -1;
+	ScopedSehProbe probe;
+	return ReadSampR3SpectatingSeh(s);
 }
 
 bool SampIsUiActive()
