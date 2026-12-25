@@ -79,6 +79,9 @@ bool UnprojectRay(float sx, float sy, float vpW, float vpH,
 bool World2DReproj::Init(ID3D11Device *dev)
 {
 	if (!dev) return false;
+	m_dev = dev;
+	m_tagCap = 131072u;
+	m_tagOverflowNeed = 0u;
 	D3D11_BUFFER_DESC vbd{};
 	vbd.ByteWidth      = m_tagCap * static_cast<UINT>(sizeof(uint16_t));
 	vbd.Usage          = D3D11_USAGE_DYNAMIC;
@@ -130,11 +133,14 @@ void World2DReproj::Shutdown()
 	if (m_tagVb)   { m_tagVb->Release();   m_tagVb   = nullptr; }
 	if (m_cbDelta) { m_cbDelta->Release(); m_cbDelta = nullptr; }
 	if (m_cbIdent) { m_cbIdent->Release(); m_cbIdent = nullptr; }
+	m_dev = nullptr;
 	m_moonLayers = {};
 	m_active       = false;
 	m_hasPrevFrame = false;
 	m_anchorCount  = 0u;
 	m_tagWritePos  = 0u;
+	m_tagCap       = 131072u;
+	m_tagOverflowNeed = 0u;
 	m_clusters.clear();
 	m_prevClusters.clear();
 	m_currClusters.clear();
@@ -193,6 +199,7 @@ void World2DReproj::BeginSimFrame(const CmdWorld2DAnchors *cmd, const World2DAnc
 		if ((m_anchors[i].flags & 0xFu) == kW2DKindCalcScreen) { m_hasCalcScreenAnchors = true; break; }
 	}
 	m_tagWritePos = 0u;
+	GrowTagVbIfNeeded();
 	m_active      = true;
 	m_deltaDirty  = true;
 	if (mc::IsRenderDumpActive()) {
@@ -543,10 +550,39 @@ uint16_t World2DReproj::MatchClusterToAnchor(const Cluster2D &c, bool isRhw, boo
 	return 0u;
 }
 
+void World2DReproj::GrowTagVbIfNeeded()
+{
+	if (!m_dev || m_tagOverflowNeed <= m_tagCap || m_tagCap >= kMaxTagCap) {
+		m_tagOverflowNeed = 0u;
+		return;
+	}
+	uint32_t newCap = m_tagCap;
+	while (newCap < m_tagOverflowNeed && newCap < kMaxTagCap)
+		newCap = (std::min)(newCap * 2u, kMaxTagCap);
+	m_tagOverflowNeed = 0u;
+	if (newCap <= m_tagCap) return;
+	D3D11_BUFFER_DESC vbd{};
+	vbd.ByteWidth      = newCap * static_cast<UINT>(sizeof(uint16_t));
+	vbd.Usage          = D3D11_USAGE_DYNAMIC;
+	vbd.BindFlags      = D3D11_BIND_VERTEX_BUFFER;
+	vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	ID3D11Buffer *nb = nullptr;
+	if (SUCCEEDED(m_dev->CreateBuffer(&vbd, nullptr, &nb)) && nb) {
+		if (m_tagVb) m_tagVb->Release();
+		m_tagVb  = nb;
+		m_tagCap = newCap;
+	}
+}
+
 bool World2DReproj::TryUploadTags(ID3D11DeviceContext *ctx, const uint16_t *tags, uint32_t count, uint32_t &outBase)
 {
-	if (!ctx || !m_tagVb || !tags || count == 0u || m_tagWritePos + count > m_tagCap)
+	if (!ctx || !m_tagVb || !tags || count == 0u)
 		return false;
+	if (m_tagWritePos + count > m_tagCap) {
+		const uint32_t need = (m_tagWritePos <= kMaxTagCap - count) ? (m_tagWritePos + count) : kMaxTagCap;
+		if (need > m_tagOverflowNeed) m_tagOverflowNeed = need;
+		return false;
+	}
 	const D3D11_MAP mapType = (m_tagWritePos == 0u) ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
 	D3D11_MAPPED_SUBRESOURCE ms{};
 	if (FAILED(ctx->Map(m_tagVb, 0, mapType, 0, &ms)))
@@ -556,6 +592,15 @@ bool World2DReproj::TryUploadTags(ID3D11DeviceContext *ctx, const uint16_t *tags
 	ctx->Unmap(m_tagVb, 0);
 	outBase = m_tagWritePos;
 	m_tagWritePos += count;
+	return true;
+}
+
+bool World2DReproj::TryUploadBroadcastTag(ID3D11DeviceContext *ctx, uint16_t tag, uint32_t &outBase)
+{
+	m_scratchTags.assign(1u, tag);
+	uint32_t rawBase = 0u;
+	if (!TryUploadTags(ctx, &tag, 1u, rawBase)) return false;
+	outBase = kBroadcastTagBit | rawBase;
 	return true;
 }
 
@@ -700,20 +745,38 @@ bool World2DReproj::TagIndexedDraw(ID3D11DeviceContext *ctx,
 	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH))
 		return false;
 
-	m_scratchTags.assign(vCap, 0u);
+	uint16_t uniformAid = 0u;
+	bool allUniform = true, allInRange = true;
+	uint32_t maxUsedV = 0u;
+	for (uint32_t p = 0u; p < primCount; ++p) {
+		uint32_t v0 = 0u, v1 = 0u, v2 = 0u;
+		if (!triVerts(p, v0, v1, v2)) { allUniform = false; allInRange = false; continue; }
+		const uint32_t pMaxV = (std::max)(v0, (std::max)(v1, v2));
+		if (pMaxV > maxUsedV) maxUsedV = pMaxV;
+		const uint32_t ci = m_primCluster[p];
+		const uint16_t aid = (ci != UINT32_MAX) ? m_clusters[ci].anchorId : 0u;
+		if (aid == 0u) allUniform = false;
+		else if (uniformAid == 0u) uniformAid = aid;
+		else if (uniformAid != aid) allUniform = false;
+	}
+	if (allUniform && uniformAid != 0u)
+		return TryUploadBroadcastTag(ctx, uniformAid, outTagBaseIdx);
+
+	const uint32_t uploadCount = allInRange ? (std::min)(vCap, maxUsedV + 1u) : vCap;
+	m_scratchTags.assign(uploadCount, 0u);
 	for (uint32_t p = 0u; p < primCount; ++p) {
 		const uint32_t ci = m_primCluster[p];
 		if (ci == UINT32_MAX) continue;
 		const uint16_t aid = m_clusters[ci].anchorId;
 		if (aid == 0u) continue;
 		uint32_t v0 = 0u, v1 = 0u, v2 = 0u;
-		if (triVerts(p, v0, v1, v2)) {
+		if (triVerts(p, v0, v1, v2) && v0 < uploadCount && v1 < uploadCount && v2 < uploadCount) {
 			m_scratchTags[v0] = aid;
 			m_scratchTags[v1] = aid;
 			m_scratchTags[v2] = aid;
 		}
 	}
-	return TryUploadTags(ctx, m_scratchTags.data(), vCap, outTagBaseIdx);
+	return TryUploadTags(ctx, m_scratchTags.data(), uploadCount, outTagBaseIdx);
 }
 
 bool World2DReproj::MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect,
@@ -867,6 +930,18 @@ bool World2DReproj::TagNonIndexedDraw(ID3D11DeviceContext *ctx,
 	if (!MatchCurrentClusters(isRhw, scissorEn, scissorRect, fVpX, fVpY, fVpW, fVpH))
 		return false;
 
+	uint16_t uniformAid = 0u;
+	bool allUniform = true;
+	for (uint32_t p = 0u; p < primCount; ++p) {
+		const uint32_t ci = m_primCluster[p];
+		const uint16_t aid = (ci != UINT32_MAX) ? m_clusters[ci].anchorId : 0u;
+		if (aid == 0u) { allUniform = false; break; }
+		if (uniformAid == 0u) uniformAid = aid;
+		else if (uniformAid != aid) { allUniform = false; break; }
+	}
+	if (allUniform && uniformAid != 0u)
+		return TryUploadBroadcastTag(ctx, uniformAid, outTagBaseIdx);
+
 	m_scratchTags.assign(vertCount, 0u);
 	for (uint32_t p = 0u; p < primCount; ++p) {
 		const uint32_t ci = m_primCluster[p];
@@ -921,8 +996,7 @@ bool World2DReproj::TagVertsOnlyDraw(ID3D11DeviceContext *ctx,
 	if (mc::IsRenderDumpActive())
 		mc::DebugDumpLine("    W2D_CL[0] vOnly rhw=%d box=(%.0f..%.0f,%.0f..%.0f) p=%u anc=%u", isRhw ? 1 : 0, minX, maxX, minY, maxY, primCount, cl.anchorId);
 	if (cl.anchorId == 0u) return false;
-	m_scratchTags.assign(vCap, cl.anchorId);
-	return TryUploadTags(ctx, m_scratchTags.data(), vCap, outTagBaseIdx);
+	return TryUploadBroadcastTag(ctx, cl.anchorId, outTagBaseIdx);
 }
 
 void World2DReproj::UploadDeltaCb(ID3D11DeviceContext *ctx, const D3DMATRIX &liveView,
@@ -1058,7 +1132,7 @@ void D3D11Executor::TryTagW2dIndexed(const uint8_t *vData, uint32_t vBytes, uint
 	bool isRhw = false, scissorEn = false; D3DMATRIX wvp{};
 	if (!PrepareW2dTag(primCnt, false, dump, isRhw, scissorEn, wvp)) return;
 	const bool ok = m_world2d.TagIndexedDraw(m_ctx, vData, vBytes, stride, iData, iBytes, iFmt, static_cast<uint32_t>(pt), primCnt, baseV, minV, numV, startI, isRhw, wvp, m_vp.X, m_vp.Y, m_vp.Width, m_vp.Height, scissorEn, m_scissor, outTagBase);
-	if (dump) mc::DebugDumpLine("  W2D_TAG[idx] p=%u rhw=%d ok=%d tagBase=%d", primCnt, isRhw ? 1 : 0, ok ? 1 : 0, outTagBase == UINT32_MAX ? -1 : static_cast<int>(outTagBase));
+	if (dump) mc::DebugDumpLine("  W2D_TAG[idx] p=%u rhw=%d ok=%d bcast=%d tagBase=%d", primCnt, isRhw ? 1 : 0, ok ? 1 : 0, (outTagBase != UINT32_MAX && m_world2d.IsBroadcastTag(outTagBase)) ? 1 : 0, outTagBase == UINT32_MAX ? -1 : static_cast<int>(World2DReproj::TagBufferIndex(outTagBase)));
 }
 
 void D3D11Executor::TryTagW2dVertsOnly(const uint8_t *vData, uint32_t vBytes, uint32_t stride,
@@ -1069,7 +1143,7 @@ void D3D11Executor::TryTagW2dVertsOnly(const uint8_t *vData, uint32_t vBytes, ui
 	bool isRhw = false, scissorEn = false; D3DMATRIX wvp{};
 	if (!PrepareW2dTag(primCnt, true, false, isRhw, scissorEn, wvp)) return;
 	const bool ok = m_world2d.TagVertsOnlyDraw(m_ctx, vData, vBytes, stride, numV, primCnt, isRhw, wvp, m_vp.X, m_vp.Y, m_vp.Width, m_vp.Height, scissorEn, m_scissor, outTagBase);
-	if (mc::IsRenderDumpActive()) mc::DebugDumpLine("  W2D_TAG[vOnly] p=%u rhw=%d ok=%d tagBase=%d", primCnt, isRhw ? 1 : 0, ok ? 1 : 0, outTagBase == UINT32_MAX ? -1 : static_cast<int>(outTagBase));
+	if (mc::IsRenderDumpActive()) mc::DebugDumpLine("  W2D_TAG[vOnly] p=%u rhw=%d ok=%d bcast=%d tagBase=%d", primCnt, isRhw ? 1 : 0, ok ? 1 : 0, (outTagBase != UINT32_MAX && m_world2d.IsBroadcastTag(outTagBase)) ? 1 : 0, outTagBase == UINT32_MAX ? -1 : static_cast<int>(World2DReproj::TagBufferIndex(outTagBase)));
 }
 
 void D3D11Executor::TryTagW2dNonIndexed(const uint8_t *vData, uint32_t vBytes, uint32_t stride,
@@ -1093,8 +1167,9 @@ void D3D11Executor::BindW2dTagVb(uint32_t tagBaseIdx)
 		ID3D11Buffer *dcb = m_world2d.DeltaCb();
 		if (dcb && dcb != m_boundW2dCb) { m_ctx->VSSetConstantBuffers(4, 1, &dcb); m_boundW2dCb = dcb; }
 	}
-	// A zero stride broadcasts the moon ID even for a fan with a nonzero base vertex.
-	const UINT str = m_world2d.IsMoonTag(tagBaseIdx) ? 0u : 2u, off = tagBaseIdx * 2u;
+	// A zero stride broadcasts a uniform single-anchor (or moon) tag across any vertex index range.
+	const UINT str = m_world2d.IsBroadcastTag(tagBaseIdx) ? 0u : 2u;
+	const UINT off = World2DReproj::TagBufferIndex(tagBaseIdx) * 2u;
 	m_ctx->IASetVertexBuffers(5, 1, &tb, &str, &off);
 }
 

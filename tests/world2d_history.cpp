@@ -135,10 +135,10 @@ int main()
 	render.TagIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
 	                      reinterpret_cast<const uint8_t *>(indices), sizeof(indices), DXGI_FORMAT_R16_UINT,
 	                      D3DPT_TRIANGLELIST, 3, 0, 0, 5, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
-	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "indexed HP cap must move with the bar");
+	check(render.m_scratchTags == std::vector<uint16_t>({1}), "indexed HP cap must move with the bar");
 	render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
 	                         D3DPT_TRIANGLESTRIP, 3, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
-	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "strip HP cap must move with the bar");
+	check(render.m_scratchTags == std::vector<uint16_t>({1}), "strip HP cap must move with the bar");
 	const auto oldHistory = render.m_currClusters.size();
 	render.m_anchors[1].screenPos[0] = 0.0f;
 	check(!render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(bar), sizeof(bar), sizeof(bar[0]),
@@ -155,7 +155,7 @@ int main()
 	render.m_scratchTags.clear();
 	render.TagNonIndexedDraw(ctx, reinterpret_cast<const uint8_t *>(mirrored), sizeof(mirrored), sizeof(mirrored[0]),
 	                         D3DPT_TRIANGLESTRIP, 3, 0, true, identity, 0, 0, 1920, 1080, false, {}, base);
-	check(render.m_scratchTags == std::vector<uint16_t>({1, 1, 1, 1, 1}), "right edge HP cap must stay attached");
+	check(render.m_scratchTags == std::vector<uint16_t>({1}), "right edge HP cap must stay attached");
 
 	// Real compact orthographic badges from Amazing #173505. Two candidate screen positions are simulated.
 	using namespace mc::gfx;

@@ -620,6 +620,7 @@ public:
 private:
 	enum class GpuProfBucket : uint8_t { Ret = 0, Skin = 1, Cust = 2, Ffp = 3, Off = 4, Count = 5 };
 	void InitGpuProfiler();
+	void EnsureGpuProfilerReady();
 	void ShutdownGpuProfiler();
 	void BeginGpuProfFrame(bool isReplay);
 	void SwitchGpuProfBucket(GpuProfBucket next);
@@ -1008,7 +1009,7 @@ private:
 	float                     m_liveHiZDCam            = 0.0f;
 
 	static constexpr uint32_t kGpuProfSlots    = 3u;
-	static constexpr uint32_t kGpuProfMaxSpans = 256u;
+	static constexpr uint32_t kGpuProfMaxSpans = 1024u;
 	struct GpuProfSlot {
 		uint32_t captureId = 0, frameSeq = 0; // [RenderThread] query origin, never the poll frame
 		ID3D11Query *disjoint = nullptr;
@@ -1021,6 +1022,7 @@ private:
 	GpuProfSlot               m_gpuProf[kGpuProfSlots]{};
 	uint32_t                  m_gpuProfWrite     = 0;
 	uint32_t                  m_gpuProfTick      = 0;
+	bool                      m_gpuProfReady     = false;
 	bool                      m_gpuProfActive    = false;
 	uint8_t                   m_gpuProfCurBucket = 5u;
 	std::atomic<float>        m_gpuProfMs[5]{};

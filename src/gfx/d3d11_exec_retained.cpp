@@ -369,7 +369,19 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 
 void D3D11Executor::InitGpuProfiler()
 {
-	if (!m_dev || m_isVirtualGpu) return;
+	m_gpuProfReady = false;
+	for (uint32_t s = 0; s < kGpuProfSlots; ++s) {
+		m_gpuProf[s].spanCount = 0;
+		m_gpuProf[s].pollAge   = 0;
+		m_gpuProf[s].issued    = false;
+	}
+	for (int b = 0; b < 5; ++b)
+		m_gpuProfMs[b].store(0.0f, std::memory_order_relaxed);
+}
+
+void D3D11Executor::EnsureGpuProfilerReady()
+{
+	if (m_gpuProfReady || !m_dev || m_isVirtualGpu) return;
 	D3D11_QUERY_DESC dq{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
 	D3D11_QUERY_DESC tq{ D3D11_QUERY_TIMESTAMP, 0 };
 	for (uint32_t s = 0; s < kGpuProfSlots; ++s) {
@@ -380,12 +392,12 @@ void D3D11Executor::InitGpuProfiler()
 		m_gpuProf[s].pollAge   = 0;
 		m_gpuProf[s].issued    = false;
 	}
-	for (int b = 0; b < 5; ++b)
-		m_gpuProfMs[b].store(0.0f, std::memory_order_relaxed);
+	m_gpuProfReady = true;
 }
 
 void D3D11Executor::ShutdownGpuProfiler()
 {
+	m_gpuProfReady = false;
 	for (uint32_t s = 0; s < kGpuProfSlots; ++s) {
 		if (m_gpuProf[s].disjoint) { m_gpuProf[s].disjoint->Release(); m_gpuProf[s].disjoint = nullptr; }
 		for (uint32_t k = 0; k <= kGpuProfMaxSpans; ++k) {
@@ -404,62 +416,66 @@ void D3D11Executor::BeginGpuProfFrame(bool isReplay)
 	if (isReplay || !m_ctx || m_isVirtualGpu) return;
 
 	// Non-blocking poll of ALL issued slots oldest-first (retires 0-span / stale slots, retries S_FALSE).
-	for (uint32_t off = 0; off < kGpuProfSlots; ++off) {
-		auto &rs = m_gpuProf[(m_gpuProfWrite + off) % kGpuProfSlots];
-		if (!rs.issued) continue;
-		const auto invalid = [&] { DebugSessionRecordGpu(rs.captureId, rs.frameSeq, nullptr, false); };
-		if (!rs.disjoint || rs.spanCount == 0u) {
-			invalid();
+	if (m_gpuProfReady) {
+		std::vector<uint64_t> tsVal;
+		for (uint32_t off = 0; off < kGpuProfSlots; ++off) {
+			auto &rs = m_gpuProf[(m_gpuProfWrite + off) % kGpuProfSlots];
+			if (!rs.issued) continue;
+			const auto invalid = [&] { DebugSessionRecordGpu(rs.captureId, rs.frameSeq, nullptr, false); };
+			if (!rs.disjoint || rs.spanCount == 0u) {
+				invalid();
+				rs.issued  = false;
+				rs.pollAge = 0;
+				continue;
+			}
+			D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
+			const HRESULT hrD = m_ctx->GetData(rs.disjoint, &disj, sizeof(disj), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+			if (hrD == S_FALSE) {
+				if (++rs.pollAge > 60u) { invalid(); rs.issued = false; rs.pollAge = 0; }
+				continue;
+			}
+			if (FAILED(hrD) || disj.Disjoint || disj.Frequency == 0) {
+				invalid();
+				rs.issued  = false;
+				rs.pollAge = 0;
+				continue;
+			}
+			tsVal.assign(static_cast<size_t>(rs.spanCount) + 1u, 0ull);
+			bool stillPending = false;
+			bool failed = false;
+			for (uint32_t k = 0; k <= rs.spanCount; ++k) {
+				if (!rs.ts[k]) { failed = true; break; }
+				const HRESULT hrT = m_ctx->GetData(rs.ts[k], &tsVal[k], sizeof(uint64_t), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+				if (hrT == S_FALSE) { stillPending = true; break; }
+				if (FAILED(hrT))    { failed = true; break; }
+			}
+			if (stillPending) {
+				if (++rs.pollAge > 60u) { invalid(); rs.issued = false; rs.pollAge = 0; }
+				continue;
+			}
+			if (failed) invalid();
+			else {
+				double sum[5] = {};
+				const double scale = 1000.0 / static_cast<double>(disj.Frequency);
+				for (uint32_t i = 0; i < rs.spanCount; ++i) {
+					const uint8_t b = rs.bucket[i];
+					if (b < 5u && tsVal[i + 1u] >= tsVal[i])
+						sum[b] += static_cast<double>(tsVal[i + 1u] - tsVal[i]) * scale;
+				}
+				DebugSessionRecordGpu(rs.captureId, rs.frameSeq, sum, rs.spanCount == kGpuProfMaxSpans);
+				for (int b = 0; b < 5; ++b) {
+					const float prev = m_gpuProfMs[b].load(std::memory_order_relaxed);
+					const float cur  = static_cast<float>(sum[b]);
+					m_gpuProfMs[b].store((prev <= 0.0f) ? cur : (prev * 0.8f + cur * 0.2f), std::memory_order_relaxed);
+				}
+			}
 			rs.issued  = false;
 			rs.pollAge = 0;
-			continue;
 		}
-		D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
-		const HRESULT hrD = m_ctx->GetData(rs.disjoint, &disj, sizeof(disj), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-		if (hrD == S_FALSE) {
-			if (++rs.pollAge > 60u) { invalid(); rs.issued = false; rs.pollAge = 0; }
-			continue;
-		}
-		if (FAILED(hrD) || disj.Disjoint || disj.Frequency == 0) {
-			invalid();
-			rs.issued  = false;
-			rs.pollAge = 0;
-			continue;
-		}
-		uint64_t tsVal[kGpuProfMaxSpans + 1u] = {};
-		bool stillPending = false;
-		bool failed = false;
-		for (uint32_t k = 0; k <= rs.spanCount; ++k) {
-			if (!rs.ts[k]) { failed = true; break; }
-			const HRESULT hrT = m_ctx->GetData(rs.ts[k], &tsVal[k], sizeof(uint64_t), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-			if (hrT == S_FALSE) { stillPending = true; break; }
-			if (FAILED(hrT))    { failed = true; break; }
-		}
-		if (stillPending) {
-			if (++rs.pollAge > 60u) { invalid(); rs.issued = false; rs.pollAge = 0; }
-			continue;
-		}
-		if (failed) invalid();
-		else {
-			double sum[5] = {};
-			const double scale = 1000.0 / static_cast<double>(disj.Frequency);
-			for (uint32_t i = 0; i < rs.spanCount; ++i) {
-				const uint8_t b = rs.bucket[i];
-				if (b < 5u && tsVal[i + 1u] >= tsVal[i])
-					sum[b] += static_cast<double>(tsVal[i + 1u] - tsVal[i]) * scale;
-			}
-			DebugSessionRecordGpu(rs.captureId, rs.frameSeq, sum, rs.spanCount == kGpuProfMaxSpans);
-			for (int b = 0; b < 5; ++b) {
-				const float prev = m_gpuProfMs[b].load(std::memory_order_relaxed);
-				const float cur  = static_cast<float>(sum[b]);
-				m_gpuProfMs[b].store((prev <= 0.0f) ? cur : (prev * 0.8f + cur * 0.2f), std::memory_order_relaxed);
-			}
-		}
-		rs.issued  = false;
-		rs.pollAge = 0;
 	}
 
 	if (!IsDebugSessionActive() || (++m_gpuProfTick % 60u) != 0u) return;
+	EnsureGpuProfilerReady();
 	auto &ws = m_gpuProf[m_gpuProfWrite];
 	if (ws.issued || !ws.disjoint || !ws.ts[0]) return;
 	ws.captureId = g_debugCaptureId.load(std::memory_order_acquire);

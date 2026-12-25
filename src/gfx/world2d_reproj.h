@@ -96,8 +96,15 @@ public:
 	void BeginSimFrame(const CmdWorld2DAnchors *cmd, const World2DAnchor *anchors, uint32_t count);
 	void ClearFrame();
 
+	static constexpr uint32_t kBroadcastTagBit = 0x80000000u;
+	static constexpr uint32_t kMaxTagCap       = 524288u; // 1 MB upper bound on crowded ImGui scenes
+
 	void BindMoonLayers(ID3D11DeviceContext *ctx, const MoonLayers &layers);
 	bool IsMoonTag(uint32_t base) const { return m_moonLayers.Complete() && base == m_moonTag; }
+	bool IsBroadcastTag(uint32_t base) const { return (base & kBroadcastTagBit) != 0u || IsMoonTag(base); }
+	static uint32_t TagBufferIndex(uint32_t base) { return base & ~kBroadcastTagBit; }
+	uint32_t TagWritePos() const { return m_tagWritePos; }
+	uint32_t TagCapacity() const { return m_tagCap; }
 	uint32_t MoonTag(uint32_t cmdOff) const
 	{
 		return m_moonLayers.Contains(cmdOff) ? m_moonTag : UINT32_MAX;
@@ -176,8 +183,11 @@ private:
 	bool     MatchCurrentClusters(bool isRhw, bool scissorEn, const RECT &scissorRect,
 	                              float x, float y, float width, float height);
 	bool     TryUploadTags(ID3D11DeviceContext *ctx, const uint16_t *tags, uint32_t count, uint32_t &outBase);
+	bool     TryUploadBroadcastTag(ID3D11DeviceContext *ctx, uint16_t tag, uint32_t &outBase);
+	void     GrowTagVbIfNeeded();
 
-	ID3D11Buffer *m_tagVb   = nullptr; // 256 KB dynamic R16_UINT (131072 vertices/frame)
+	ID3D11Device *m_dev     = nullptr;
+	ID3D11Buffer *m_tagVb   = nullptr; // 256 KB..1 MB dynamic R16_UINT (131072..524288 tags/frame)
 	ID3D11Buffer *m_cbDelta = nullptr; // 8192 B dynamic CB (float4[512])
 	ID3D11Buffer *m_cbIdent = nullptr; // 8192 B immutable identity CB
 
@@ -199,6 +209,7 @@ private:
 	uint32_t      m_anchorCount     = 0;
 	uint32_t      m_tagWritePos     = 0;
 	uint32_t      m_tagCap          = 131072u;
+	uint32_t      m_tagOverflowNeed = 0u;
 
 	World2DAnchor              m_anchors[kMaxWorld2DAnchors + 1u]{};
 	std::vector<Cluster2D>     m_clusters;
