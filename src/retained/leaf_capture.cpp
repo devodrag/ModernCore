@@ -415,9 +415,9 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	const rw::RpMesh *rwMeshes = rw::FirstMesh(geom->mesh);
 	const float *camP = reinterpret_cast<const float *>(gta::kTheCamera + 0x9A4u);
 	const float cdx = ltm->pos.x - camP[0], cdy = ltm->pos.y - camP[1], cdz = ltm->pos.z - camP[2];
-	const bool isCamSky = (!isBuildingPipe && !isCarPipe && (cdx * cdx + cdy * cdy + cdz * cdz) < 0.04f);
+	const bool isCamSky = (!isBuildingPipe && (cdx * cdx + cdy * cdy + cdz * cdz) < 0.04f);
 	const bool ignoreStaleTtf = isCarPipe || isBuildingPipe;
-	if (isCamSky || !rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu ||
+	if (isCamSky || rs.nonLinearFog || !rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu ||
 	    (!ignoreStaleTtf && rs.stage0Ttf != D3DTTFF_DISABLE) ||
 	    fabsf(rs.depthBias) > 1e-7f || rs.alphaFuncUnsupported ||
 	    (rs.zFunc != D3DCMP_LESSEQUAL && rs.zFunc != D3DCMP_LESS && rs.zFunc != 0u) ||

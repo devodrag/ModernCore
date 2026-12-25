@@ -884,15 +884,17 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 	std::vector<Rgba8> px;
 
 	auto runFfpFogAt = [&](float depthZ, float start = 50.0f, float end = 150.0f,
-	                       ID3D11PixelShader *ps = nullptr, float mode = 1.0f) -> Rgba8 {
+	                       ID3D11PixelShader *ps = nullptr, float mode = 1.0f, float density = 1.0f) -> Rgba8 {
 		const DepthCb dc{ { depthZ, 0, 0, 0 } };
 		ctx->UpdateSubresource(cbDepth, 0, nullptr, &dc, 0, 0);
 		FfpPsCb pcb{};
 		pcb.fogColor[0] = 0.4f; pcb.fogColor[1] = 0.6f; pcb.fogColor[2] = 0.9f; pcb.fogColor[3] = 1.0f;
 		pcb.flags[0] = (1u << 5u); // fogEnable=1, stageCnt=0 (uses diffCol)
 		pcb.fogParams[0] = end;
-		pcb.fogParams[1] = (fabsf(end - start) > 1e-6f) ? 1.0f / (end - start) : 0.0f;
-		pcb.fogParams[2] = 1.0f; pcb.fogParams[3] = mode;
+		const float span = end - start;
+		const float safeSpan = (fabsf(span) > 1e-6f) ? span : 1.0f;
+		pcb.fogParams[1] = (fabsf(span) > 1e-6f) ? (1.0f / safeSpan) : 0.0f;
+		pcb.fogParams[2] = density; pcb.fogParams[3] = mode;
 		ctx->UpdateSubresource(cbFfpPs, 0, nullptr, &pcb, 0, 0);
 		ctx->ClearRenderTargetView(rtv, kBlack);
 		ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -923,6 +925,11 @@ void TestSuiteF_PerspectiveTableWFog(ID3D11Device *dev, ID3D11DeviceContext *ctx
 		Check(NearCol(runFfpFogAt(130, 130, 130, ps), 102, 153, 230), "#38 collapsed range clips at fogEnd");
 		Check(NearCol(runFfpFogAt(30, 0, 0, ps), 0, 220, 0), "#38 inactive zero range fogged the whole scene");
 		Check(NearCol(runFfpFogAt(30, 0, 1, ps, 5), 51, 186, 115), "#38 normalized orthographic depth");
+		// #312: D3DFOG_EXP / D3DFOG_EXP2 perspective table W-fog (Arizona RealSkybox density=0.0012).
+		Check(NearCol(runFfpFogAt(50.0f, 50.0f, 150.0f, ps, 2.0f, 0.01f), 40, 194, 91), "#312 FFP EXP fog z=50 d=0.01");
+		Check(NearCol(runFfpFogAt(50.0f, 50.0f, 150.0f, ps, 3.0f, 0.01f), 23, 205, 51), "#312 FFP EXP2 fog z=50 d=0.01");
+		Check(NearCol(runFfpFogAt(100.0f, 50.0f, 150.0f, ps, 2.0f, 0.0012f), 12, 212, 26), "#312 RealSkybox EXP zenith z=100");
+		Check(NearCol(runFfpFogAt(1500.0f, 50.0f, 150.0f, ps, 2.0f, 0.0012f), 85, 164, 192), "#312 RealSkybox EXP horizon z=1500");
 	}
 
 	if (ts.ps) {

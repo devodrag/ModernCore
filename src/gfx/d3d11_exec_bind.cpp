@@ -849,7 +849,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 			if (!m_boundPsIsFfp) { if (!prepSkip) { m_boundPsIsFfp = true; m_boundCustomPsObj = nullptr; } m_boundFfpPsCb = false; m_dirtyFlags |= 0x0008u; }
 			const bool hudForceOpaque = m_hudCapturing && (!m_rs[D3DRS_ALPHABLENDENABLE] ||
 				(m_rs[D3DRS_SRCBLEND] == D3DBLEND_ONE && m_rs[D3DRS_DESTBLEND] == D3DBLEND_ZERO && m_rs[D3DRS_BLENDOP] == D3DBLENDOP_ADD));
-			if (hudForceOpaque != m_boundPsHudForceOpaque) m_dirtyFlags |= 0x0008u;
+			if (hudForceOpaque != m_boundPsHudForceOpaque || isRhw != m_boundPsIsRhw) m_dirtyFlags |= 0x0008u;
 			if ((m_dirtyFlags & 0x0008u) || !m_boundFfpPsCb) {
 			if (cbHit && cbHit->psCount > 0u && !hudForceOpaque) {
 				if (m_boundPsRingFirst != cbHit->psFirst || m_boundPsRingCount != cbHit->psCount) {
@@ -859,6 +859,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				}
 				m_boundFfpPsCb          = true;
 				m_boundPsHudForceOpaque = hudForceOpaque;
+				m_boundPsIsRhw          = isRhw;
 			} else {
 				if (m_recordingReplayCl) { AbortReplayCl("cbPsFfp"); return; }
 				PsFfpCB pcb{};
@@ -919,7 +920,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 					m_ctx->PSSetConstantBuffers(0, 1, &m_cbPsFfp); m_boundPsRingFirst = 0xFFFFFFFFu; m_boundPsRingCount = 0u;
 					if (!isReplay && !m_preserveReplayActive) { m_curFfpPsRingFirst = 0xFFFFFFFFu; m_curFfpPsRingCount = 0u; }
 				}
-				if (!prepSkip) { m_boundFfpPsCb = true; m_boundPsHudForceOpaque = hudForceOpaque; }
+				if (!prepSkip) { m_boundFfpPsCb = true; m_boundPsHudForceOpaque = hudForceOpaque; m_boundPsIsRhw = isRhw; }
 			}
 			m_dirtyFlags &= ~0x0008u;
 		}

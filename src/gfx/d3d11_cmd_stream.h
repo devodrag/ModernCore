@@ -845,6 +845,7 @@ private:
 	bool                      m_boundPsIsFfp    = false;
 	bool                      m_boundFfpUsedLiveView = false;
 	bool                      m_boundPsHudForceOpaque = false;
+	bool                      m_boundPsIsRhw         = false;
 	bool                      m_vsFrame3dDirty       = true;
 	bool                      m_vsFrameRhwDirty      = true;
 	bool                      m_vsTexContentDirty    = true;

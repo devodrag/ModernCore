@@ -276,7 +276,7 @@ void __cdecl hkCoronaDrawSprite(float sx, float sy, float sz, float halfW, float
 	const bool zFuncOk = !rs.zEnable || rs.zFunc == D3DCMP_LESSEQUAL || rs.zFunc == D3DCMP_LESS || rs.zFunc == D3DCMP_ALWAYS;
 	mc::gfx::D11Texture9 *pTex = ExtractStage0RwTexture();
 	ID3D11ShaderResourceView *srv = pTex ? pTex->Srv() : nullptr;
-	if (!srv || !blendOk || !zFuncOk || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu) {
+	if (!srv || !blendOk || !zFuncOk || rs.nonLinearFog || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu) {
 		g_corValid = false;
 		g_origCoronaDrawSpr(sx, sy, sz, halfW, halfH, r, g, b, intensity, rhw, angle, a);
 		return;
@@ -331,7 +331,7 @@ constexpr uint32_t kRwPrimTriFan   = 5u;
 
 bool IsSupportedIm3DState(const mc::gfx::ProxyD3D11Device9::RetainedRenderStates &rs, bool wantBlend, bool hasTex)
 {
-	if (rs.stencilEnable || rs.alphaFuncUnsupported || (rs.colorWriteMask & 0xFu) != 0xFu)
+	if (rs.nonLinearFog || rs.stencilEnable || rs.alphaFuncUnsupported || (rs.colorWriteMask & 0xFu) != 0xFu)
 		return false;
 	if (rs.zEnable && rs.zFunc != D3DCMP_LESSEQUAL && rs.zFunc != D3DCMP_LESS && rs.zFunc != D3DCMP_ALWAYS)
 		return false;

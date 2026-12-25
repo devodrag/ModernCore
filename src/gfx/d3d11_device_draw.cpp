@@ -329,6 +329,10 @@ const ProxyD3D11Device9::RetainedRenderStates &ProxyD3D11Device9::SnapshotRetain
 	s.zEnable        = (m_rs[D3DRS_ZENABLE] != 0);
 	s.zWrite         = (m_rs[D3DRS_ZWRITEENABLE] != 0);
 	s.fogEnable      = (m_rs[D3DRS_FOGENABLE] != 0);
+	const DWORD ftm  = m_rs[D3DRS_FOGTABLEMODE];
+	const DWORD fvm  = m_rs[D3DRS_FOGVERTEXMODE];
+	const DWORD activeFogMode = (ftm != D3DFOG_NONE) ? ftm : fvm;
+	s.nonLinearFog   = s.fogEnable && (activeFogMode == D3DFOG_EXP || activeFogMode == D3DFOG_EXP2);
 	s.stencilEnable  = (m_rs[D3DRS_STENCILENABLE] != 0);
 	s.alphaRef       = (af == D3DCMP_GREATEREQUAL && ar > 0u) ? (ar - 1u) : ar;
 	s.alphaRefF      = static_cast<float>(s.alphaRef) * (1.0f / 255.0f);

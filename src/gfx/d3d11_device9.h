@@ -325,6 +325,7 @@ public:
 		bool     zEnable;
 		bool     zWrite;
 		bool     fogEnable;
+		bool     nonLinearFog;
 		bool     stencilEnable;
 		uint32_t alphaRef;
 		float    alphaRefF;

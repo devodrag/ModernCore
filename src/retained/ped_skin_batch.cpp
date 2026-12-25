@@ -500,7 +500,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 	const bool softPass = IsSkinSoftPass(first, atomic, curFid, rs.alphaRef, rs.alphaFuncLess, rs.zWrite, compatibleBlend);
 	const SkinHardPass next = rs.alphaFuncGreaterEqual && rs.zWrite && compatibleBlend
 		? SkinHardPass{ atomic, curFid, rs.alphaRef + static_cast<uint32_t>(rs.alphaFuncActive) } : SkinHardPass{};
-	if (!rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu || (rs.alphaFuncUnsupported && !softPass)) {
+	if (rs.nonLinearFog || !rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu || (rs.alphaFuncUnsupported && !softPass)) {
 		if (trace) ++trace->poseFallback;
 		m_snapMats.resize(srcMatOff);
 		return false;

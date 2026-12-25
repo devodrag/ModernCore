@@ -816,6 +816,7 @@ void D3D11Executor::InvalidateBindCache()
 	m_boundPsIsFfp    = false;
 	m_boundFfpUsedLiveView  = false;
 	m_boundPsHudForceOpaque = false;
+	m_boundPsIsRhw          = false;
 	m_boundIl         = nullptr;
 	m_cachedIlDecl    = nullptr;
 	m_cachedIlFvf     = 0;
@@ -881,6 +882,7 @@ void D3D11Executor::InvalidateAfterRetained()
 	m_boundPsIsFfp    = false;
 	m_boundFfpUsedLiveView  = false;
 	m_boundPsHudForceOpaque = false;
+	m_boundPsIsRhw          = false;
 	m_boundIl         = nullptr;
 	m_boundVs         = nullptr;
 	m_boundPs         = reinterpret_cast<ID3D11PixelShader *>(static_cast<uintptr_t>(1));
