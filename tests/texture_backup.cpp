@@ -245,6 +245,18 @@ void TestStorage()
 	TextureBackup tooBig;
 	Check(!StoreTextureBackup(tooBig, big.data(), big.size()) && !tooBig.Valid(), "levels over 4 MB are skipped");
 
+	// PatchTextureBackup: partial sub-range writes preserve earlier slices and zero untouched bytes.
+	TextureBackup patched;
+	std::vector<uint8_t> partA(4096u, 0x3Au), partB(4096u, 0x7Cu), expect(12288u, 0u), got(12288u, 0xFFu);
+	memcpy(expect.data(), partA.data(), partA.size());
+	memcpy(expect.data() + 8192u, partB.data(), partB.size());
+	Check(PatchTextureBackup(patched, 12288u, 0u, partA.data(), partA.size()) &&
+	      PatchTextureBackup(patched, 12288u, 8192u, partB.data(), partB.size()) &&
+	      LoadTextureBackup(patched, got.data(), got.size()) && got == expect,
+	      "patch preserves earlier slices and zeroes untouched middle");
+	Check(!PatchTextureBackup(patched, 12288u, 12000u, partA.data(), 1024u), "out-of-bounds patch is refused");
+	FreeTextureBackup(patched);
+
 	mc::g_cfg.textureBackup = false;
 	Check(!TextureBackupEnabled(), "off by default");
 	Check(AdapterNeedsTextureBackup(0x8086u, 128u), "128 MB Intel iGPUs start with it");

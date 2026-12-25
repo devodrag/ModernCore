@@ -30,6 +30,7 @@ D11VertexBuffer9::D11VertexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UI
 
 D11VertexBuffer9::~D11VertexBuffer9()
 {
+	FreeTextureBackup(m_backup);
 	delete m_privData;
 	m_privData = nullptr;
 	if (m_dev) {
@@ -44,6 +45,7 @@ D11VertexBuffer9::~D11VertexBuffer9()
 
 bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	if (!IsDynamic() && m_everUploaded) m_dataLost = true;
 	if (m_buf) { m_buf->Release(); m_buf = nullptr; }
 	m_gpuStart = m_gpuEnd = 0u;
 	if (!dev || m_desc.Size == 0u) return false;
@@ -55,15 +57,23 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
 	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
-	if (m_cpuBuf.size() >= m_desc.Size) {
+	const bool haveBackup = !IsDynamic() && m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size;
+	const bool preferBackup = haveBackup && (m_cpuBuf.size() < m_desc.Size || m_backupComplete);
+	if (preferBackup) {
+		initBuf.resize(bd.ByteWidth, 0u);
+		if (LoadTextureBackup(m_backup, initBuf.data(), m_desc.Size)) init.pSysMem = initBuf.data();
+	}
+	if (!init.pSysMem && m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
 		init.pSysMem = initBuf.data();
+		if (!IsDynamic() && TextureBackupEnabled() && !m_backup.Valid())
+			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
 	}
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
 	m_buf = newBuf;
-	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (!IsDynamic() && init.pSysMem) { m_everUploaded = true; m_dataLost = false; }
 	if (parked) {
 		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
 		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
@@ -139,11 +149,20 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Lock(UINT Offset, UINT SizeToLock, v
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
 		                           (!writeOnlyWrite && overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
-			const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
-			                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Vertex);
-			if (FAILED(hr)) {
-				*ppbData = nullptr;
-				return hr;
+			bool restored = false;
+			if (needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
+				if (m_uploadTicket) m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
+				m_cpuBuf.resize(m_desc.Size);
+				restored = LoadTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
+				if (!restored) std::vector<uint8_t>().swap(m_cpuBuf);
+			}
+			if (!restored) {
+				const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
+				                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Vertex);
+				if (FAILED(hr)) {
+					*ppbData = nullptr;
+					return hr;
+				}
 			}
 		}
 		if (needPreserve) {
@@ -215,9 +234,23 @@ HRESULT STDMETHODCALLTYPE D11VertexBuffer9::Unlock()
 			if (!m_keepCpuShadow) std::vector<uint8_t>().swap(m_cpuBuf);
 			return E_OUTOFMEMORY;
 		}
+		const bool firstUpload = !m_everUploaded;
 		m_everUploaded = true;
 		if (lOff < m_writtenLo) m_writtenLo = lOff;
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
+		if (TextureBackupEnabled()) {
+			if (m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size) {
+				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz))
+					m_backupComplete = false;
+			} else if (m_cpuBuf.size() >= m_desc.Size) {
+				const bool full = firstUpload || (lOff == 0u && lSz == m_desc.Size) ||
+				                  (m_shadowLo == 0u && m_shadowHi >= m_desc.Size);
+				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size) && full;
+			}
+		} else if (m_backup.Valid()) {
+			FreeTextureBackup(m_backup);
+			m_backupComplete = false;
+		}
 		if (!m_keepCpuShadow) {
 			m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
 			if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
@@ -341,6 +374,7 @@ D11IndexBuffer9::D11IndexBuffer9(ProxyD3D11Device9 *dev, ID3D11Buffer *buf, UINT
 
 D11IndexBuffer9::~D11IndexBuffer9()
 {
+	FreeTextureBackup(m_backup);
 	delete m_privData;
 	m_privData = nullptr;
 	if (m_dev) {
@@ -396,11 +430,20 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Lock(UINT Offset, UINT SizeToLock, vo
 		                          (((Flags & D3DLOCK_READONLY) != 0 && m_everUploaded) ||
 		                           (!writeOnlyWrite && overlaps && (Flags & D3DLOCK_DISCARD) == 0));
 		if (m_uploadTicket || needPreserve) {
-			const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
-			                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Index);
-			if (FAILED(hr)) {
-				*ppbData = nullptr;
-				return hr;
+			bool restored = false;
+			if (needPreserve && m_backupComplete && TextureBackupSize(m_backup) == m_desc.Size) {
+				if (m_uploadTicket) m_dev->m_recentUploads.Take(m_uploadTicket, nullptr);
+				m_cpuBuf.resize(m_desc.Size);
+				restored = LoadTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
+				if (!restored) std::vector<uint8_t>().swap(m_cpuBuf);
+			}
+			if (!restored) {
+				const HRESULT hr = m_dev->RestoreStaticBuffer(m_uploadTicket, needPreserve, m_buf, m_desc.Size,
+				                                             &m_mainCmdWriteFrame, m_cpuBuf, ReadbackKind::Index);
+				if (FAILED(hr)) {
+					*ppbData = nullptr;
+					return hr;
+				}
 			}
 		}
 		if (needPreserve) {
@@ -465,9 +508,22 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::Unlock()
 			if (!m_keepCpuShadow && m_desc.Size > 128u * 1024u) std::vector<uint8_t>().swap(m_cpuBuf);
 			return E_OUTOFMEMORY;
 		}
+		const bool firstUpload = !m_everUploaded;
 		m_everUploaded = true;
 		if (lOff < m_writtenLo) m_writtenLo = lOff;
 		if (lOff + lSz > m_writtenHi) m_writtenHi = lOff + lSz;
+		if (TextureBackupEnabled() && m_desc.Size > 128u * 1024u) {
+			if (m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size) {
+				if (!PatchTextureBackup(m_backup, m_desc.Size, lOff, m_cpuBuf.data() + lOff, lSz))
+					m_backupComplete = false;
+			} else if (m_cpuBuf.size() >= m_desc.Size) {
+				const bool full = firstUpload || (lOff == 0u && lSz == m_desc.Size);
+				m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size) && full;
+			}
+		} else if (m_backup.Valid()) {
+			FreeTextureBackup(m_backup);
+			m_backupComplete = false;
+		}
 		// Retain small static IB shadow (<= 128 KB) so D3DPT_TRIANGLEFAN DrawIndexedPrimitive can expand indices.
 		if (!m_keepCpuShadow && m_desc.Size > 128u * 1024u) {
 			if (!lOff && lSz == m_desc.Size) m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
@@ -580,6 +636,7 @@ HRESULT STDMETHODCALLTYPE D11IndexBuffer9::GetDesc(D3DINDEXBUFFER_DESC *pDesc)
 
 bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 {
+	if (!IsDynamic() && m_everUploaded) m_dataLost = true;
 	if (m_buf) { m_buf->Release(); m_buf = nullptr; }
 	m_gpuStart = m_gpuEnd = 0u;
 	if (!dev || m_desc.Size == 0u) return false;
@@ -591,17 +648,25 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
 	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
-	if (m_cpuBuf.size() >= m_desc.Size) {
+	const bool haveBackup = !IsDynamic() && m_backup.Valid() && TextureBackupSize(m_backup) == m_desc.Size;
+	const bool preferBackup = haveBackup && (m_cpuBuf.size() < m_desc.Size || m_backupComplete);
+	if (preferBackup) {
+		initBuf.resize(bd.ByteWidth, 0u);
+		if (LoadTextureBackup(m_backup, initBuf.data(), m_desc.Size)) init.pSysMem = initBuf.data();
+	}
+	if (!init.pSysMem && m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
 		init.pSysMem = initBuf.data();
+		if (!IsDynamic() && TextureBackupEnabled() && m_desc.Size > 128u * 1024u && !m_backup.Valid())
+			m_backupComplete = StoreTextureBackup(m_backup, m_cpuBuf.data(), m_desc.Size);
 	}
 	ID3D11Buffer *newBuf = nullptr;
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
 	if (m_buf) m_buf->Release();
 	m_buf = newBuf;
 	m_gpuStart = m_gpuEnd = 0u;
-	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (!IsDynamic() && init.pSysMem) { m_everUploaded = true; m_dataLost = false; }
 	if (parked) {
 		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
 		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);

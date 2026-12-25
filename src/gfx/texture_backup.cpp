@@ -153,6 +153,42 @@ bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes)
 	return ok;
 }
 
+bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offset, const void *data, size_t bytes)
+{
+	if (!data || totalSize == 0u || totalSize > kChunkBytes || bytes == 0u ||
+	    offset > totalSize || bytes > totalSize - offset) {
+		return false;
+	}
+	const uint32_t capacity = totalSize <= kMinBlock ? kMinBlock : std::bit_ceil(totalSize);
+	AcquireSRWLockExclusive(&g_lock);
+	g_everStored.store(true, std::memory_order_release);
+	const bool reuse = backup.Valid() && backup.size == totalSize && backup.capacity == capacity;
+	if (!reuse) FreeLocked(backup);
+	bool ok = reuse || AllocLocked(backup, capacity);
+	if (ok) {
+		uint8_t *view = MapChunkLocked(backup.chunk);
+		if (view) {
+			uint8_t *dst = view + backup.offset;
+			if (!reuse) {
+				if (offset > 0u) memset(dst, 0, offset);
+				if (offset + bytes < totalSize) memset(dst + offset + bytes, 0, totalSize - offset - bytes);
+			}
+			memcpy(dst + offset, data, bytes);
+			backup.size = totalSize;
+		} else {
+			if (!reuse) FreeLocked(backup);
+			ok = false;
+		}
+	}
+	const bool warn = !ok && !g_warned;
+	if (warn) g_warned = true;
+	const uint32_t chunks = g_chunkCount;
+	ReleaseSRWLockExclusive(&g_lock);
+	if (warn)
+		LogWarn("TextureBackup: no room after %u MB, further textures are not saved", chunks * (kChunkBytes >> 20));
+	return ok;
+}
+
 uint32_t TextureBackupSize(const TextureBackup &backup)
 {
 	if (!g_everStored.load(std::memory_order_acquire)) return 0u;

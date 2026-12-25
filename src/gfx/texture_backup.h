@@ -28,6 +28,8 @@ constexpr bool AdapterNeedsTextureBackup(uint32_t vendorId, uint32_t vramMb) { r
 // The calls below may race for one backup: its fields are only touched under the storage lock.
 // Replaces the previous contents. Returns false and leaves the backup empty when there is no room.
 bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes);
+// Updates [offset, offset+bytes) inside a totalSize-byte backup (allocating and zeroing untouched bytes on first write).
+bool PatchTextureBackup(TextureBackup &backup, uint32_t totalSize, uint32_t offset, const void *data, size_t bytes);
 uint32_t TextureBackupSize(const TextureBackup &backup);
 bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes);
 void FreeTextureBackup(TextureBackup &backup);

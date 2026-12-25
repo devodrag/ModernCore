@@ -714,11 +714,15 @@ public:
 	bool                        IsDynamic() const { return (m_desc.Usage & D3DUSAGE_DYNAMIC) != 0; }
 	void                        FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
 	bool                        RebuildForNewDevice(ID3D11Device *dev);
+	bool                        DataLost() const { return m_dataLost && !IsDynamic(); }
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
 	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
+	TextureBackup        m_backup;
+	bool                 m_backupComplete   = false;
+	bool                 m_dataLost         = false;
 	ProxyD3D11Device9   *m_dev;
 	DualRefCount         m_refs;
 	ID3D11Buffer        *m_buf = nullptr;
@@ -776,11 +780,15 @@ public:
 	bool                       IsDynamic() const { return (m_desc.Usage & D3DUSAGE_DYNAMIC) != 0; }
 	void                       FlushForDraw(class FrameCmdBuffer &cmd, uint64_t fid, uint32_t needStart, uint32_t needEnd);
 	bool                       RebuildForNewDevice(ID3D11Device *dev);
+	bool                       DataLost() const { return m_dataLost && !IsDynamic(); }
 	uint32_t m_lastRetainFrame   = 0;
 	uint64_t m_mainCmdWriteFrame = 0;
 
 private:
 	uint64_t m_uploadTicket = 0; // [Lock/Unlock caller] Consumed before accessing the CPU data.
+	TextureBackup       m_backup;
+	bool                m_backupComplete   = false;
+	bool                m_dataLost         = false;
 	ProxyD3D11Device9  *m_dev;
 	DualRefCount        m_refs;
 	ID3D11Buffer       *m_buf = nullptr;

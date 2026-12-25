@@ -719,12 +719,12 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 		c->surfs->SnapshotFrom(c->self->m_liveSurfs);
 	}, &ctx);
 	for (auto *s : shadowSurfs) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
-	uint32_t okTex = 0, okBuf = 0, okShd = 0, okSurf = 0;
+	uint32_t okTex = 0, okBuf = 0, bufBlank = 0, okShd = 0, okSurf = 0;
 	for (auto *s : surfs) if (s->RebuildForNewDevice(dev)) ++okSurf;
 	for (auto *s : vss) if (s->RebuildForNewDevice(dev)) ++okShd;
 	for (auto *s : pss) if (s->RebuildForNewDevice(dev)) ++okShd;
-	for (auto *b : vbs) if (b->RebuildForNewDevice(dev)) ++okBuf;
-	for (auto *b : ibs) if (b->RebuildForNewDevice(dev)) ++okBuf;
+	for (auto *b : vbs) if (b->RebuildForNewDevice(dev)) { ++okBuf; bufBlank += b->DataLost(); }
+	for (auto *b : ibs) if (b->RebuildForNewDevice(dev)) { ++okBuf; bufBlank += b->DataLost(); }
 	struct TexRebuildCtx {
 		D3D11Presenter *presenter;
 		LivePtrArray<D11Texture9> *texs;
@@ -742,8 +742,9 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 					if (!ok && ShouldAbortDeviceLossRebuild(rdev->GetDeviceRemovedReason(), failStreak)) { tc->aborted = true; return false; }
 					return true;
 				};
-				for (auto *t : *tc->texs)  if (!step(t->RebuildForNewDevice(rdev, rctx), t->PixelsLost())) return;
-				for (auto *c : *tc->cubes) if (!step(c->RebuildForNewDevice(rdev, rctx), c->PixelsLost())) return;
+				// Sequence RebuildForNewDevice before PixelsLost(): MSVC evaluates function arguments right-to-left.
+				for (auto *t : *tc->texs)  { const bool ok = t->RebuildForNewDevice(rdev, rctx); if (!step(ok, t->PixelsLost())) return; }
+				for (auto *c : *tc->cubes) { const bool ok = c->RebuildForNewDevice(rdev, rctx); if (!step(ok, c->PixelsLost())) return; }
 			}, &texCtx, /*preserveReplay=*/false);
 		} else {
 			uint32_t failStreak = 0u;
@@ -753,8 +754,8 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 		}
 	}
 	okTex += texCtx.ok;
-	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu blank=%u surf=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu aborted=%d)",
-	        okTex, texs.size() + cubes.size(), texCtx.blank, okSurf, surfs.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size(), texCtx.aborted ? 1 : 0);
+	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu blank=%u surf=%u/%zu buf=%u/%zu bufBlank=%u shd=%u/%zu shadowCleared=%zu aborted=%d)",
+	        okTex, texs.size() + cubes.size(), texCtx.blank, okSurf, surfs.size(), okBuf, vbs.size() + ibs.size(), bufBlank, okShd, vss.size() + pss.size(), shadowSurfs.size(), texCtx.aborted ? 1 : 0);
 	texs.ReleaseAll(); cubes.ReleaseAll(); vbs.ReleaseAll(); ibs.ReleaseAll();
 	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll(); surfs.ReleaseAll();
 }

@@ -30,6 +30,7 @@
 #include <cstring>
 #include <vector>
 
+#include "core/config.h"
 #include "gfx/d3d11_device9.h"
 #include "gfx/d3d11_resources.h"
 
@@ -63,11 +64,13 @@ bool ReadbackGpuBuffer(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Buffer
 	return true;
 }
 
-template<auto member> struct CmdAccess {
-	friend void Bind(mc::gfx::ProxyD3D11Device9 &dev, mc::gfx::FrameCmdBuffer *cmd) { dev.*member = cmd; }
+template<auto cmdMember, auto recentMember> struct CmdAccess {
+	friend void Bind(mc::gfx::ProxyD3D11Device9 &dev, mc::gfx::FrameCmdBuffer *cmd) { dev.*cmdMember = cmd; }
+	friend void TrimUploads(mc::gfx::ProxyD3D11Device9 &dev) { (dev.*recentMember).Trim(); }
 };
 void Bind(mc::gfx::ProxyD3D11Device9 &, mc::gfx::FrameCmdBuffer *);
-template struct CmdAccess<&mc::gfx::ProxyD3D11Device9::m_curCmd>;
+void TrimUploads(mc::gfx::ProxyD3D11Device9 &);
+template struct CmdAccess<&mc::gfx::ProxyD3D11Device9::m_curCmd, &mc::gfx::ProxyD3D11Device9::m_recentUploads>;
 
 template<class T>
 void CheckUploadedBuffer(ID3D11Device *gpu, ID3D11DeviceContext *ctx, T *buf, const char *what)
@@ -124,6 +127,81 @@ void TestUploadedBeforeLoss(ID3D11Device *gpu, ID3D11DeviceContext *ctx)
 	dev->Release();
 }
 
+// Issue #239: static VB/IB must survive VA Guard trimming m_recentUploads and multi-slice partial writes
+// when page-file TextureBackup is active (e.g. Intel UHD 128 MB on Rodina RP).
+void TestPageFileBackupAfterVaTrim(ID3D11Device *gpu, ID3D11DeviceContext *ctx)
+{
+	using namespace mc::gfx;
+	constexpr UINT kBytes = 160u * 1024u;
+	constexpr UINT kHalf  = kBytes / 2u;
+	const bool prevCfg = mc::g_cfg.textureBackup;
+	mc::g_cfg.textureBackup = true;
+
+	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(2);
+	Bind(*dev, cmd);
+
+	D3D11_BUFFER_DESC bd{};
+	bd.ByteWidth = kBytes;
+	bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	ID3D11Buffer *oldVb = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &oldVb)), "Backup VB on old device");
+	auto *vb = new D11VertexBuffer9(dev, oldVb, kBytes, D3DUSAGE_WRITEONLY, 0u, D3DPOOL_MANAGED);
+	if (oldVb) oldVb->Release();
+
+	std::vector<uint8_t> wantVb(kBytes), gotVb(kBytes);
+	for (UINT i = 0u; i < kBytes; ++i) wantVb[i] = static_cast<uint8_t>((i * 43u + 17u) & 0xFFu);
+
+	void *p = nullptr;
+	Check(SUCCEEDED(vb->Lock(0u, kHalf, &p, 0u)) && p, "VB slice 0 lock");
+	if (p) std::memcpy(p, wantVb.data(), kHalf);
+	Check(SUCCEEDED(vb->Unlock()), "VB slice 0 unlock");
+
+	// Simulate VA Guard wiping RecentBufferUploads between sub-allocated mesh writes.
+	TrimUploads(*dev);
+
+	p = nullptr;
+	Check(SUCCEEDED(vb->Lock(kHalf, kHalf, &p, 0u)) && p, "VB slice 1 lock after VA trim");
+	if (p) std::memcpy(p, wantVb.data() + kHalf, kHalf);
+	Check(SUCCEEDED(vb->Unlock()), "VB slice 1 unlock");
+
+	// Simulate another VA Guard trim right before TDR.
+	TrimUploads(*dev);
+
+	Check(!vb->RebuildForNewDevice(nullptr) && vb->DataLost(), "VB release marks dataLost before rebuild");
+	Check(vb->RebuildForNewDevice(gpu) && vb->Buf() && !vb->DataLost(), "VB rebuilds from page-file backup after VA trim");
+	Check(ReadbackGpuBuffer(gpu, ctx, vb->Buf(), gotVb.data(), kBytes) && gotVb == wantVb,
+	      "VB preserves both partial slices across VA trim + device loss");
+
+	// Large static IB (>128 KB) must also survive VA Guard trim + device loss.
+	bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+	ID3D11Buffer *oldIb = nullptr;
+	Check(SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &oldIb)), "Backup IB on old device");
+	auto *ib = new D11IndexBuffer9(dev, oldIb, kBytes, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED);
+	if (oldIb) oldIb->Release();
+
+	std::vector<uint8_t> wantIb(kBytes), gotIb(kBytes);
+	for (UINT i = 0u; i < kBytes; ++i) wantIb[i] = static_cast<uint8_t>((i * 19u + 5u) & 0xFFu);
+	p = nullptr;
+	Check(SUCCEEDED(ib->Lock(0u, kBytes, &p, 0u)) && p, "Large IB lock");
+	if (p) std::memcpy(p, wantIb.data(), kBytes);
+	Check(SUCCEEDED(ib->Unlock()), "Large IB unlock");
+	TrimUploads(*dev);
+	Check(!ib->RebuildForNewDevice(nullptr) && ib->DataLost(), "IB release marks dataLost before rebuild");
+	Check(ib->RebuildForNewDevice(gpu) && ib->Buf() && !ib->DataLost(), "IB rebuilds from page-file backup after VA trim");
+	Check(ReadbackGpuBuffer(gpu, ctx, ib->Buf(), gotIb.data(), kBytes) && gotIb == wantIb,
+	      "Large IB preserves indices across VA trim + device loss");
+
+	cmd->ReleaseRetained();
+	Bind(*dev, nullptr);
+	delete cmd;
+	vb->Release();
+	ib->Release();
+	dev->Release();
+	mc::g_cfg.textureBackup = prevCfg;
+}
+
 } // namespace
 
 int main()
@@ -174,6 +252,7 @@ int main()
 	ib->Release();
 
 	TestUploadedBeforeLoss(dev.Get(), ctx.Get());
+	TestPageFileBackupAfterVaTrim(dev.Get(), ctx.Get());
 
 	if (g_fails != 0) {
 		std::fprintf(stderr, "device_loss_buffers: %d FAILED\n", g_fails);
