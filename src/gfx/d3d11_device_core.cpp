@@ -1454,10 +1454,12 @@ void ProxyD3D11Device9::OnWindowRestored(uint32_t actSeq)
 {
 	if (!m_presenter.FocusState().ShouldExecuteDeferredRestore(actSeq))
 		return;
+	// Borderless WS_POPUP windows without WS_SYSMENU can stay iconic when activated via taskbar/Alt+Tab
+	// even when ExclusiveFullscreen=0 and no display mode switch occurred (#239): restore unconditionally.
+	if (m_hwnd && IsWindow(m_hwnd) && IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
 	// A mode switched by the emulated path was released on Alt+Tab and must be re-applied below.
 	const bool reapplyMode = m_displayModeChanged && !m_presenter.FseOwnsDisplayMode();
 	if (g_cfg.exclusiveFullscreen && !g_cfg.borderless && !m_presenter.IsUserWindowed() && !reapplyMode) {
-		if (m_hwnd && IsWindow(m_hwnd) && IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
 		m_presenter.NotifyRestored(); m_presenter.SyncExclusiveFullscreenMain(true);
 		if (!m_presenter.IsExclusiveFullscreen() && m_presenter.SwapWidth() >= 64u && m_presenter.SwapHeight() >= 64u &&
 		    m_presenter.IsHybridGpu())
@@ -1468,7 +1470,6 @@ void ProxyD3D11Device9::OnWindowRestored(uint32_t actSeq)
 			dm.dmPelsWidth = m_dispW; dm.dmPelsHeight = m_dispH; dm.dmBitsPerPel = 32;
 			ChangeDisplaySettingsExA(m_dispDevice[0] ? m_dispDevice : nullptr, &dm, nullptr, CDS_FULLSCREEN, nullptr);
 			if (m_hwnd && IsWindow(m_hwnd)) {
-				if (IsIconic(m_hwnd)) ShowWindow(m_hwnd, SW_RESTORE);
 				HMONITOR hMon = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 				MONITORINFO mi{ sizeof(mi) };
 				RECT monRc{ 0, 0, static_cast<LONG>(m_dispW), static_cast<LONG>(m_dispH) };

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_cmd_stream.h"
+#include "device_loss_policy.h"
 #include "stretch_liveness_policy.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
@@ -42,14 +43,16 @@ ID3D11Buffer *CreateDynCB(ID3D11Device *dev, UINT bytes)
 }
 
 bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybridCheckFn, void *hybridCheckUser,
-                          uint32_t &outVid, uint32_t &outDid, uint32_t &outVramMb, LUID &outLuid, bool &outHasOut, bool &outHybrid)
+                          uint32_t &outVid, uint32_t &outDid, uint32_t &outVramMb, LUID &outLuid, bool &outHasOut,
+                          bool &outHybrid, wchar_t (&outDesc)[128])
 {
-	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outDid = 0u; outVramMb = 0u; outLuid = LUID{ 0u, 0 }; outHasOut = false; outHybrid = false;
+	IDXGIDevice *dd = nullptr; IDXGIAdapter *ad = nullptr; bool virt = false; outVid = 0u; outDid = 0u; outVramMb = 0u; outLuid = LUID{ 0u, 0 }; outHasOut = false; outHybrid = false; outDesc[0] = L'\0';
 	if (dev && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dd))) && dd) {
 		if (SUCCEEDED(dd->GetAdapter(&ad)) && ad) {
 			DXGI_ADAPTER_DESC d{};
 			if (SUCCEEDED(ad->GetDesc(&d))) {
 				outVid = static_cast<uint32_t>(d.VendorId); outDid = static_cast<uint32_t>(d.DeviceId); outVramMb = static_cast<uint32_t>(d.DedicatedVideoMemory >> 20u); outLuid = d.AdapterLuid;
+				wcsncpy_s(outDesc, d.Description, _TRUNCATE);
 				virt = (d.VendorId == 0x1414u || d.VendorId == 0x1AB8u || d.VendorId == 0x5404C42u ||
 				        d.VendorId == 0x15ADu || d.VendorId == 0x80EEu || wcsstr(d.Description, L"Parallels") ||
 				        wcsstr(d.Description, L"VMware") || wcsstr(d.Description, L"VirtualBox") || wcsstr(d.Description, L"Basic Render"));
@@ -71,15 +74,6 @@ bool DetectVirtualWddmGpu(ID3D11Device *dev, D3D11Executor::HybridCheckFn hybrid
 	return virt;
 }
 
-bool IsModernIntelGen12Plus(uint32_t did)
-{
-	// Exclude Alder Lake-N / Twin Lake (0x46D0..0x46DF: 16-32 EU 6-15W Atom UHD iGPUs like N95/N100/N150/N305).
-	if ((did & 0xFFF0u) == 0x46D0u) return false;
-	const uint32_t hi = did & 0xFF00u;
-	return hi == 0x9A00u || hi == 0x4600u || hi == 0xA700u || hi == 0x7D00u ||
-	       hi == 0x6400u || hi == 0x5600u || hi == 0xE200u;
-}
-
 } // namespace
 
 bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridCheckFn hybridCheckFn, void *hybridCheckUser)
@@ -98,8 +92,8 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	D3D11_BUFFER_DESC fzd{ sizeof(kFogZero), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
 	D3D11_SUBRESOURCE_DATA fzs{ kFogZero, 0, 0 };
 	m_dev->CreateBuffer(&fzd, &fzs, &m_cbPsFogOff);
-	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u; bool adHybrid = false;
-	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, m_adapterLuid, m_adapterHasOutputs, adHybrid);
+	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u; bool adHybrid = false; wchar_t adDesc[128]{};
+	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, m_adapterLuid, m_adapterHasOutputs, adHybrid, adDesc);
 	if (AdapterNeedsTextureBackup(adVid, adVramMb) || g_cfg.exclusiveFullscreen) EnableTextureBackup();
 	m_isHybridGpu.store(adHybrid, std::memory_order_relaxed);
 	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_isAppleMetal = (adVid == 0x106Bu);
@@ -229,7 +223,7 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	// on Wine's legacy OpenGL wined3d.dll or legacy Intel HD FL 11.0 <=64MB (0x887A0020 TDR on 227MB Mega-VB/CS UAV),
 	// skip RetainedGpu while leaving discrete FL 11.0 hardware GPUs untouched.
 	const bool modernIntelGfx = (adVid == 0x8086u) && (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1) &&
-	                            IsModernIntelGen12Plus(adDid);
+	                            IsModernIntelGen12Plus(adDid, adDesc);
 	m_isLowEndIgpu = !m_isDiscreteGpu && !modernIntelGfx && (adVid == 0x8086u || adVramMb < 512u);
 	if (m_isLowEndIgpu) m_anisoTier = 0u;
 	// Force compact TexArrayPool buckets on low-end iGPUs and any <=1 GB VRAM GPU (e.g. GT 730 984 MB, #251)

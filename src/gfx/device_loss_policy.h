@@ -3,6 +3,7 @@
 
 #include <d3d9.h>
 #include <stdint.h>
+#include <wchar.h>
 
 namespace mc::gfx {
 
@@ -150,6 +151,31 @@ inline constexpr uint32_t ComputeTdrDemoteLevel(uint32_t currentLevel) noexcept
 	if (currentLevel >= 4u)
 		return 3u;
 	return (currentLevel > 1u) ? (currentLevel - 1u) : 1u;
+}
+
+// Classifies high-EU Intel Gen12+ adapters (Iris Xe 80-96 EU, Arc) vs low-EU Intel UHD iGPUs.
+// Excludes Alder Lake-N / Twin Lake (0x46D0..0x46DF) and Tiger/Alder/Raptor Lake UHD iGPUs
+// (e.g. 0xA7A8 48-EU Raptor Lake-U UHD, #239) so 128 MB UMA UHD parts use compact low-end
+// retained rings and skip heavy CS/Hi-Z passes instead of hitting 0x887A0020 TDRs.
+inline bool IsModernIntelGen12Plus(uint32_t did, const wchar_t *desc = nullptr) noexcept
+{
+	if (desc && wcsstr(desc, L"UHD") && !wcsstr(desc, L"Iris") && !wcsstr(desc, L"Arc"))
+		return false;
+	// Alder Lake-N / Twin Lake (16-32 EU Atom UHD: N95/N100/N150/N305).
+	if ((did & 0xFFF0u) == 0x46D0u) return false;
+	// Desktop & low-EU mobile UHD SKUs sharing 0x9A00/0x4600/0xA700 prefixes with Iris Xe.
+	if ((did >= 0x4680u && did <= 0x4693u) || (did >= 0xA780u && did <= 0xA78Bu)) return false;
+	switch (did) {
+	case 0x9A60u: case 0x9A68u: case 0x9A70u: case 0x9A78u:
+	case 0x46A8u: case 0x46AAu: case 0x46B3u: case 0x46C3u:
+	case 0xA721u: case 0xA7A8u: case 0xA7A9u: case 0xA7ACu: case 0xA7ADu:
+		return false;
+	default:
+		break;
+	}
+	const uint32_t hi = did & 0xFF00u;
+	return hi == 0x9A00u || hi == 0x4600u || hi == 0xA700u || hi == 0x7D00u ||
+	       hi == 0x6400u || hi == 0x5600u || hi == 0xE200u;
 }
 
 } // namespace mc::gfx
