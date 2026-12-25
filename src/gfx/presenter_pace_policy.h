@@ -521,9 +521,10 @@ inline float UpdateHybridPresentPaceDelayMs(float curDelayMs, float presMs)
 // Tracks external DWM/OS overlay FSE ejections (e.g. Windows Volume OSD, Xbox Game Bar) while the
 // game stays focused so we yield smoothly to Borderless Flip instead of thrashing SetFullscreenState(TRUE) (#15).
 struct FseExternalDropState {
-	static constexpr uint64_t kBaseBackoffMs   = 6000ull;  // > typical 3-5s Volume OSD display duration
-	static constexpr uint64_t kMaxBackoffMs    = 30000ull;
-	static constexpr uint64_t kStableResetMs   = 15000ull;
+	static constexpr uint64_t kBaseBackoffMs      = 6000ull;  // > typical 3-5s Volume OSD display duration
+	static constexpr uint64_t kMaxBackoffMs       = 30000ull;
+	static constexpr uint64_t kStableResetMs      = 15000ull;
+	static constexpr uint32_t kSessionYieldDrops  = 8u;       // persistent overlay (e.g. Radeon/CEF) -> stop 30s FSE thrashing
 
 	uint32_t consecutiveDrops = 0u;
 	uint64_t cooldownUntilMs  = 0ull;
@@ -544,7 +545,7 @@ struct FseExternalDropState {
 	}
 
 	uint64_t OnExternalDrop(uint64_t nowMs) {
-		if (consecutiveDrops < 8u) ++consecutiveDrops;
+		if (consecutiveDrops < kSessionYieldDrops) ++consecutiveDrops;
 		const uint64_t backoffMs = ComputeBackoffMs();
 		cooldownUntilMs = nowMs + backoffMs;
 		stableSinceMs   = 0ull;
@@ -572,8 +573,12 @@ struct FseExternalDropState {
 		}
 	}
 
+	bool IsSessionYielded() const {
+		return overlayActive && (consecutiveDrops >= kSessionYieldDrops);
+	}
+
 	bool IsCoolingDown(uint64_t nowMs) const {
-		return overlayActive && (cooldownUntilMs != 0ull) && (nowMs < cooldownUntilMs);
+		return overlayActive && (IsSessionYielded() || ((cooldownUntilMs != 0ull) && (nowMs < cooldownUntilMs)));
 	}
 };
 

@@ -1094,6 +1094,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 	const bool extDrop = m_fseExternalDrop.exchange(false, std::memory_order_acq_rel);
 	if (!focused || forceExit || !wantRaw) {
 		m_fseDropState.Reset();
+		m_fseRetryAfterMs = 0ull;
 		m_fseOverlayActive.store(false, std::memory_order_release);
 	} else if (curFs0 && !extDrop) {
 		m_fseDropState.OnStableTick(nowMs, true);
@@ -1172,14 +1173,19 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 					m_fseSyncDue.store(true, std::memory_order_release);
 				}
 				const uint64_t backoffMs = m_fseDropState.OnExternalDrop(nowMs);
+				const bool yielded = m_fseDropState.IsSessionYielded();
 				m_isExclusiveFs.store(false, std::memory_order_release);
 				ArmNoTearWindow();
-				m_fseRetryAfterMs = nowMs + backoffMs;
+				m_fseRetryAfterMs = yielded ? UINT64_MAX : (nowMs + backoffMs);
 				m_fseOverlayActive.store(true, std::memory_order_release);
 				DebugSessionRecordSwapMeta(m_swapW, m_swapH, SwapBufferCount(), m_curMaxLatency, m_swapChainHasTearing, false, m_hasWaitableLatency, IsVirtualGpu(), !IsVirtualGpu());
 				DebugSessionRecordResetEvent(m_swapW, m_swapH, true, false, static_cast<uint32_t>(ex.resize), "YieldFSE");
-				LogInfo("D3D11Presenter: external overlay dropped FSE while focused -> yielding to Borderless Flip for %llu ms (rb=0x%08X)",
-				        static_cast<unsigned long long>(backoffMs), static_cast<unsigned>(ex.resize));
+				if (yielded)
+					LogInfo("D3D11Presenter: external overlay dropped FSE %u consecutive times -> staying in Borderless Flip until Alt-Tab or /mc fse (rb=0x%08X)",
+					        m_fseDropState.consecutiveDrops, static_cast<unsigned>(ex.resize));
+				else
+					LogInfo("D3D11Presenter: external overlay dropped FSE while focused -> yielding to Borderless Flip for %llu ms (rb=0x%08X)",
+					        static_cast<unsigned long long>(backoffMs), static_cast<unsigned>(ex.resize));
 			}
 		} else if (fseAct == FseSyncAction::kEnterFse) {
 			RefreshDisplayHz();
@@ -1241,7 +1247,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 				        static_cast<unsigned long>(hasWiLog ? wiLog.dwExStyle : 0u));
 			} else {
 				const uint64_t backoffMs = m_fseDropState.OnReentryFailed(nowMs);
-				m_isExclusiveFs.store(false, std::memory_order_release); m_fseRetryAfterMs = nowMs + backoffMs;
+				m_isExclusiveFs.store(false, std::memory_order_release);
+				m_fseRetryAfterMs = m_fseDropState.IsSessionYielded() ? UINT64_MAX : (nowMs + backoffMs);
 				m_fseOverlayActive.store(true, std::memory_order_release);
 				if (entry.DeviceLost()) {
 					NoteSwapChainLoss("EnterFSE", entry.LossHr());

@@ -281,6 +281,7 @@ static void TestFseBackoff()
 	Check(st.OnExternalDrop(9000u) == 24000u, "the third doubles again");
 	Check(st.OnExternalDrop(10000u) == 30000u, "the fourth hits the cap");
 	Check(st.OnExternalDrop(11000u) == 30000u, "and stays capped");
+	Check(!st.IsSessionYielded(), "5 drops still retries transiently");
 
 	// Fifteen seconds of stable exclusive fullscreen forgets the ladder.
 	st.OnFseEntered(20000u);
@@ -288,6 +289,14 @@ static void TestFseBackoff()
 	for (uint64_t t = 20000u; t < 36000u; t += 1000u) st.OnStableTick(t, true);
 	Check(st.consecutiveDrops == 0u, "a stable run resets the ladder");
 	Check(st.ComputeBackoffMs() == 6000u, "so the next drop starts from the base again");
+
+	// Persistent overlay blocking FSE 8 consecutive times yields until Reset (Alt-Tab or /mc fse).
+	for (uint32_t i = 0; i < FseExternalDropState::kSessionYieldDrops; ++i)
+		st.OnExternalDrop(40000u + static_cast<uint64_t>(i) * 1000u);
+	Check(st.IsSessionYielded(), "8 consecutive drops stops 30s FSE thrashing");
+	Check(st.IsCoolingDown(999999999ull), "session yield keeps cooling down indefinitely");
+	st.Reset();
+	Check(!st.IsSessionYielded() && !st.IsCoolingDown(1000u), "Reset clears session yield");
 
 	// Without FSE the stable tick does nothing.
 	FseExternalDropState outside;
