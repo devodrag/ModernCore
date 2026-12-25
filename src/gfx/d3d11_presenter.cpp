@@ -747,6 +747,22 @@ void D3D11Presenter::HandleDeviceLoss(const char *source, HRESULT hr, HRESULT re
 	SentinelOnTdr();
 }
 
+bool D3D11Presenter::CheckExecutorDeviceLoss()
+{
+	const HRESULT hr = m_exec.DeviceLostHr();
+	if (SUCCEEDED(hr)) return false;
+	const HRESULT reason = m_dev ? m_dev->GetDeviceRemovedReason() : hr;
+	HandleDeviceLoss("Execute", hr, FAILED(reason) ? reason : hr);
+	return true;
+}
+
+void D3D11Presenter::NoteReadbackFailure(ID3D11Device *dev, HRESULT hr)
+{
+	const HRESULT reason = dev ? dev->GetDeviceRemovedReason() : S_OK;
+	if (IsTextureDeviceLoss(hr) || IsTextureDeviceLoss(reason))
+		HandleDeviceLoss("Readback", FAILED(hr) ? hr : S_OK, FAILED(reason) ? reason : hr);
+}
+
 HRESULT D3D11Presenter::EvaluateCooperativeLevel()
 {
 	if (!IsDeviceRemoved())
@@ -1020,6 +1036,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		if (wi.readbackQueued) m_readbackSubmit.execStart = ReadbackQpc();
 		m_exec.Execute(m_cmdBufs[wi.slot], false, nullptr, wi.mainRtv, nullptr, nullptr, 1.0f, true);
 		if (wi.readbackQueued) m_readbackSubmit.execEnd = ReadbackQpc();
+		CheckExecutorDeviceLoss();
 		retire();
 		return;
 	}
@@ -1166,6 +1183,11 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	               hasLive ? subTickAlpha : 1.0f, false,
 	               hasLive ? projScale : 1.0f, hasLive ? radarDYaw : 0.0f, willRefreshSim, canPinReplay);
 	if (wi.readbackQueued) m_readbackSubmit.execEnd = ReadbackQpc();
+	if (CheckExecutorDeviceLoss()) {
+		if (simColorTex) simColorTex->Release();
+		m_lastCanPinReplay = false;
+		return cancel();
+	}
 	const bool prepSkipped = m_exec.LastPrepSkippedDraw();
 	if (doGpuQ && !prepSkipped) {
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
@@ -1191,8 +1213,14 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 				gpuQEnded = true;
 			} else {
 				bool fbDirect = simDirectBb;
-				if (prepSkipped)
+				if (prepSkipped) {
 					fbDirect = m_exec.Execute(m_cmdBufs[wi.slot], true, nullptr, wi.mainRtv, simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr, 1.0f, false, 1.0f, 0.0f);
+					if (CheckExecutorDeviceLoss()) {
+						if (simColorTex) simColorTex->Release();
+						m_lastCanPinReplay = false;
+						return cancel();
+					}
+				}
 				if (!gpuQEnded) {
 					m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
 					m_tsIssued[m_tsWriteIdx] = true; m_tsWriteIdx = (m_tsWriteIdx + 1u) % kGpuQuerySlots; gpuQEnded = true;

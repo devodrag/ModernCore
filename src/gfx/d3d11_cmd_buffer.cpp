@@ -455,8 +455,10 @@ ID3D11BlendState *D3D11Executor::GetBlendState()
 		rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 	}
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11BlendState *bs = nullptr;
-	if (SUCCEEDED(m_dev->CreateBlendState(&d, &bs)) && bs) {
+	const HRESULT hr = m_dev->CreateBlendState(&d, &bs);
+	if (SUCCEEDED(hr) && bs) {
 		if (m_blendCache.size() >= 1024u) {
 			for (auto &kv : m_blendCache) if (kv.second) kv.second->Release();
 			m_blendCache.clear();
@@ -465,6 +467,8 @@ ID3D11BlendState *D3D11Executor::GetBlendState()
 		m_blendCache[key] = bs;
 		m_lastBsKey = key;
 		m_lastBsObj = bs;
+	} else {
+		NoteDeviceRemovedHr(hr);
 	}
 	return bs;
 }
@@ -530,8 +534,10 @@ ID3D11DepthStencilState *D3D11Executor::GetDepthStencilState()
 		}
 	}
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11DepthStencilState *ds = nullptr;
-	if (SUCCEEDED(m_dev->CreateDepthStencilState(&d, &ds)) && ds) {
+	const HRESULT hr = m_dev->CreateDepthStencilState(&d, &ds);
+	if (SUCCEEDED(hr) && ds) {
 		if (m_dsCache.size() >= 1024u) {
 			for (auto &kv : m_dsCache) if (kv.second) kv.second->Release();
 			m_dsCache.clear();
@@ -540,6 +546,8 @@ ID3D11DepthStencilState *D3D11Executor::GetDepthStencilState()
 		m_dsCache[key] = ds;
 		m_lastDsKey = key;
 		m_lastDsObj = ds;
+	} else {
+		NoteDeviceRemovedHr(hr);
 	}
 	return ds;
 }
@@ -579,8 +587,10 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 	d.DepthClipEnable       = (m_rs[D3DRS_CLIPPING] != 0);
 	d.ScissorEnable         = scissorEn;
 	d.MultisampleEnable     = msaaEn ? TRUE : FALSE;
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11RasterizerState *rs = nullptr;
-	if (SUCCEEDED(m_dev->CreateRasterizerState(&d, &rs)) && rs) {
+	const HRESULT hr = m_dev->CreateRasterizerState(&d, &rs);
+	if (SUCCEEDED(hr) && rs) {
 		if (m_rastCache.size() >= 1024u) {
 			for (auto &kv : m_rastCache) if (kv.second) kv.second->Release();
 			m_rastCache.clear();
@@ -589,6 +599,8 @@ ID3D11RasterizerState *D3D11Executor::GetRasterizerState(bool isRhw)
 		m_rastCache[key] = rs;
 		m_lastRsKey = key;
 		m_lastRsObj = rs;
+	} else {
+		NoteDeviceRemovedHr(hr);
 	}
 	return rs;
 }
@@ -662,11 +674,16 @@ ID3D11SamplerState *D3D11Executor::GetSamplerState(uint32_t s)
 	d.BorderColor[2] = ((bCol >>  0) & 0xFFu) / 255.0f;
 	d.BorderColor[3] = ((bCol >> 24) & 0xFFu) / 255.0f;
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11SamplerState *smp = nullptr;
-	m_dev->CreateSamplerState(&d, &smp);
-	m_smpCache[key] = smp;
-	m_lastSmpKey[s] = key;
-	m_lastSmpObj[s] = smp;
+	const HRESULT hr = m_dev->CreateSamplerState(&d, &smp);
+	if (SUCCEEDED(hr) && smp) {
+		m_smpCache[key] = smp;
+		m_lastSmpKey[s] = key;
+		m_lastSmpObj[s] = smp;
+	} else {
+		NoteDeviceRemovedHr(hr);
+	}
 	return smp;
 }
 
@@ -727,9 +744,11 @@ ID3D11InputLayout *D3D11Executor::GetInputLayout(const D3DVERTEXELEMENT9 *elems,
 			descs[count++] = { "TEXCOORD", 7u, DXGI_FORMAT_R16_UINT, 5u, 0u, D3D11_INPUT_PER_VERTEX_DATA, 0u };
 	}
 
+	if (FAILED(m_deviceLostHr)) return nullptr;
 	ID3D11InputLayout *il = nullptr;
 	const HRESULT hr = m_dev->CreateInputLayout(descs, count, dxbc.data(), dxbc.size(), &il);
 	if (FAILED(hr) || !il) {
+		NoteDeviceRemovedHr(hr);
 		if (ShouldLogAnomaly(Diag().ilFail, 16u)) {
 			LogError("CreateInputLayout failed (hr=0x%08X, count=%u, hash=0x%llX, vsHash=0x%llX)",
 			         static_cast<unsigned>(hr), count, static_cast<unsigned long long>(hash),

@@ -181,6 +181,8 @@ private:
 	void PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool fromReplay = false, bool endRepTs = false,
 	                       int releaseSlot = -1);
 	void HandleDeviceLoss(const char *source, HRESULT hr, HRESULT reason);
+	bool CheckExecutorDeviceLoss();
+	void NoteReadbackFailure(ID3D11Device *dev, HRESULT hr);
 	void NoteSwapChainLoss(const char *source, HRESULT hr);
 	void FinishSwapResize(HRESULT hr, UINT width, UINT height);
 	void SyncGammaLutOnRenderThread();

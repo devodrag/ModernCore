@@ -39,6 +39,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
                             ID3D11RenderTargetView *overrideMainRtv, ID3D11Texture2D *overrideMainTex,
                             float subTickAlpha, bool preserveReplay, float projScale, float radarDYaw, bool prepareOnly, bool willPinReplay)
 {
+	if (FAILED(m_deviceLostHr)) return false;
 	const bool dumping = DebugDumpBeginRenderExec(buf.FrameSeq(), isReplay);
 	const bool manual = g_manualTrace.load(std::memory_order_relaxed);
 	DebugDriveScope drive(manual && !preserveReplay ? g_debugCaptureId.load(std::memory_order_acquire) : 0u,
@@ -244,6 +245,10 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 	auto disableSmallOff = [&]() { mtInfo.smallOffReuseOk = false; if (!isReplay && !keepReplay) m_cachedMtInfo.smallOffReuseOk = false; };
 
 	while (p + sizeof(CmdHeader) <= end) {
+		if (FAILED(m_deviceLostHr)) {
+			if (m_recordingReplayCl) AbortReplayCl("devLost");
+			break;
+		}
 		if ((++cmdLoopIter & 255u) == 0u)
 			g_stallProgress.RenderBeat(static_cast<uint32_t>(GetTickCount64()));
 		const auto *hdr = reinterpret_cast<const CmdHeader *>(p);
@@ -994,8 +999,20 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		m_preserveReplayActive = false; m_inReplayExec = false;
 		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
 		if (clOk) return directToBb;
+		if (FAILED(m_deviceLostHr)) return false;
 		return Execute(buf, true, liveViewOverride, mainRtv, overrideMainRtv, overrideMainTex,
 		               subTickAlpha, preserveReplay, projScale, radarDYaw, false, willPinReplay);
+	}
+	if (FAILED(m_deviceLostHr)) {
+		m_hudCapturing = false;
+		if (m_prepSkipDraw) { if (m_retainedReady) m_retained.SetPrepSkipDraw(false); m_prepSkipDraw = false; }
+		if (m_curRtRes) { m_curRtRes->Release(); m_curRtRes = nullptr; }
+		m_curRtv = nullptr;
+		if (mainColorRes) mainColorRes->Release();
+		m_preserveReplayActive = false; m_inReplayExec = false;
+		m_replayLiveView = nullptr; m_execMainRtv = nullptr;
+		if (dumping) DebugDumpEndRenderExec();
+		return false;
 	}
 	flushSimDynPrimBatch(); if (!isReplay && !keepReplay) FlushShadowCbRing();
 	if (m_prepSkipDraw) { if (m_retainedReady) { m_retained.FlushPrepSkipUploads(); m_retained.SetPrepSkipDraw(false); } InvalidateBindCache(); m_prepSkipDraw = false; }

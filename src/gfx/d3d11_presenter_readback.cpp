@@ -34,13 +34,13 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 	if (w != (std::max)(1u, td.Width >> level) || h != (std::max)(1u, td.Height >> level))
 		return false;
 	const auto mip = GetReadbackFootprint(td.Format, w, h);
-	if (!m_rbStaging.Ensure(dev, td.Format, mip)) return false;
+	if (!m_rbStaging.Ensure(dev, td.Format, mip)) { NoteReadbackFailure(dev, S_OK); return false; }
 	auto *staging = m_rbStaging.Get();
 	LARGE_INTEGER stamp{};
 	if (times && QueryPerformanceCounter(&stamp)) times->beforeCopy = stamp.QuadPart;
 	if (td.SampleDesc.Count > 1u) {
 		auto *resolved = m_rbStaging.AcquireResolveTarget(dev, td.Format, td.Width, td.Height);
-		if (!resolved) return false;
+		if (!resolved) { NoteReadbackFailure(dev, S_OK); return false; }
 		dctx->ResolveSubresource(resolved, 0, tex, subres, td.Format);
 		tex = resolved;
 		subres = 0u;
@@ -94,8 +94,10 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 		hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
 	}
 	if (times && QueryPerformanceCounter(&stamp)) times->mapEnd = stamp.QuadPart;
-	if (FAILED(hr))
+	if (FAILED(hr)) {
+		NoteReadbackFailure(dev, hr);
 		return false;
+	}
 	const uint32_t copyRow = (std::min)(dstPitch, static_cast<uint32_t>(ms.RowPitch));
 	for (uint32_t y = 0; y < mip.rows; ++y) {
 		memcpy(dst + static_cast<size_t>(y) * dstPitch,
@@ -116,8 +118,10 @@ bool D3D11Presenter::ExecuteBufReadbackNow(ID3D11Device *dev, ID3D11DeviceContex
 	D3D11_BUFFER_DESC srcDesc{};
 	buf->GetDesc(&srcDesc);
 	const uint32_t copyBytes = (std::min)(size, srcDesc.ByteWidth);
-	if (copyBytes == 0u || !m_rbBufStaging.Ensure(dev, copyBytes))
+	if (copyBytes == 0u || !m_rbBufStaging.Ensure(dev, copyBytes)) {
+		if (copyBytes > 0u) NoteReadbackFailure(dev, S_OK);
 		return false;
+	}
 	ID3D11Buffer *stg = m_rbBufStaging.Get();
 	D3D11_BOX srcBox{ 0u, 0u, 0u, copyBytes, 1u, 1u };
 	LARGE_INTEGER t{};
@@ -127,8 +131,10 @@ bool D3D11Presenter::ExecuteBufReadbackNow(ID3D11Device *dev, ID3D11DeviceContex
 	if (times && QueryPerformanceCounter(&t)) times->mapBegin = t.QuadPart;
 	const HRESULT mapped = dctx->Map(stg, 0, D3D11_MAP_READ, 0, &ms);
 	if (times && QueryPerformanceCounter(&t)) times->mapEnd = t.QuadPart;
-	if (FAILED(mapped) || !ms.pData)
+	if (FAILED(mapped) || !ms.pData) {
+		NoteReadbackFailure(dev, mapped);
 		return false;
+	}
 	memcpy(dst, ms.pData, copyBytes);
 	dctx->Unmap(stg, 0);
 	RecordReadbackDone();

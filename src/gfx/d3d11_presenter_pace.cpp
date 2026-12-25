@@ -286,6 +286,7 @@ bool D3D11Presenter::ExecuteDecoupledReplay(bool sleepIfIdle, bool awaitingShade
 	const bool onBb = m_exec.Execute(m_cmdBufs[m_replaySlot], true, &liveView,
 	                                 m_replayMainRtv, tryDirectBb ? m_bbRtv : nullptr,
 	                                 tryDirectBb ? m_bbTex : nullptr, subTickAlpha, false, projScale, radarDYaw);
+	if (CheckExecutorDeviceLoss()) return false;
 	LARGE_INTEGER tr1{};
 	QueryPerformanceCounter(&tr1);
 	const float repMs = static_cast<float>(static_cast<double>(tr1.QuadPart - now.QuadPart) * m_qpcToMs);
@@ -1365,6 +1366,7 @@ bool D3D11Presenter::RefreshStaleSimPresent(const WorkItem &wi, bool simCanDirec
 	const bool repDirect = m_exec.Execute(m_cmdBufs[wi.slot], true, &freshView, wi.mainRtv,
 	                                      simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,
 	                                      freshAlpha, false, freshProj, freshRadar);
+	if (CheckExecutorDeviceLoss()) return true;
 	if (endGpuQ) {
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]);
 		m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);

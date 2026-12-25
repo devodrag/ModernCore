@@ -555,6 +555,7 @@ bool D3D11Presenter::ReadbackFrontBufferToCpu(ID3D11Texture2D *mainColorTex, uin
 			if (self->m_replaySlot >= 0 && self->m_replayMainRtv) {
 				self->m_exec.Execute(self->m_cmdBufs[self->m_replaySlot], true, nullptr,
 				                     self->m_replayMainRtv, nullptr, nullptr, 1.0f, false, 1.0f, 0.0f);
+				if (self->CheckExecutorDeviceLoss()) return;
 				srcTex = self->ResolveMainReadbackTex(c->mainTex, c->w, c->h);
 				if (srcTex != c->mainTex) srcSub = 0u;
 			} else if (self->m_bbTex && self->m_swapW == c->w && self->m_swapH == c->h) {

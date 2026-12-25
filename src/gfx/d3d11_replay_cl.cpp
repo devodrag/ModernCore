@@ -169,6 +169,7 @@ void D3D11Executor::ShutdownReplayCl()
 
 void D3D11Executor::Shutdown()
 {
+	m_deviceLostHr = S_OK;
 	ShutdownReplayCl();
 	ReleaseTexUploadStaging();
 	ReleaseSmallOffSnaps();

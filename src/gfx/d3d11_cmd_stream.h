@@ -7,6 +7,7 @@
 #include "d3d11_shaders.h"
 #include "hbao_pass.h"
 #include "retained_gpu.h"
+#include "texture_device_loss.h"
 #include "world_text_gpu.h"
 #include "world2d_reproj.h"
 
@@ -611,6 +612,7 @@ public:
 	LUID AdapterLuid() const { return m_adapterLuid; } bool AdapterHasOutputs() const { return m_adapterHasOutputs; }
 	uint32_t AdapterVendorId() const { return m_adapterVid; } uint32_t AdapterVramMb() const { return m_adapterVramMb; }
 	bool IsAppleMetal() const { return m_isAppleMetal; } bool LastPrepSkippedDraw() const { return m_lastPrepSkippedDraw; } bool LastSimDirectBb() const { return m_lastSimDirectBb; }
+	HRESULT DeviceLostHr() const { return m_deviceLostHr; }
 	bool IsRetainedReady() const { return m_retainedReady; } ID3D11ShaderResourceView *LastResolvedMainSrv() const { return m_lastResolvedMainSrv; } ID3D11Texture2D *LastResolvedMainTex() const { return m_lastResolvedMainSrv ? m_msaa2dTex : nullptr; }
 	void GetLastReplayExecDiag(ReplayDiagStats &out) const;
 	bool WantsGpuProfNextSim() const;
@@ -646,6 +648,11 @@ private:
 	void                     BindCustomVsReproj(bool isReplay, bool forRhw = false, uint32_t primCount = 0u);
 	void                     UploadVsReprojCb(ID3D11DeviceContext *ctx, ID3D11Buffer *dstCb, const D3DMATRIX &simView, const D3DMATRIX &simProj,
 	                                          const D3DMATRIX &liveView, float projScale, const D3DMATRIX *motionMat, uint32_t *outMaps);
+	bool                     NoteDeviceRemovedHr(HRESULT hr) {
+		if (!IsTextureDeviceLoss(hr)) return false;
+		if (SUCCEEDED(m_deviceLostHr)) m_deviceLostHr = hr;
+		return true;
+	}
 	ID3D11InputLayout       *GetInputLayout(const D3DVERTEXELEMENT9 *elems, uint64_t hash,
 	                                        const std::vector<uint8_t> &dxbc, uint64_t vsHash,
 	                                        const std::vector<D3D9VsInputDecl> *customInputs);
@@ -741,6 +748,7 @@ private:
 	std::atomic<bool>     m_isHybridGpu{false};
 	LUID                  m_adapterLuid{};
 	uint32_t              m_adapterVid = 0u, m_adapterVramMb = 0u;
+	HRESULT               m_deviceLostHr = S_OK;
 
 	static constexpr uint32_t kInitVsFrameSlots = 128u;
 	static constexpr uint32_t kMaxVsFrameSlots  = 512u;

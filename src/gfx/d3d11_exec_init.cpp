@@ -82,7 +82,7 @@ bool IsModernIntelGen12Plus(uint32_t did)
 
 bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridCheckFn hybridCheckFn, void *hybridCheckUser)
 {
-	m_dev = dev; m_ctx = ctx;
+	m_dev = dev; m_ctx = ctx; m_deviceLostHr = S_OK;
 	if (!m_dev || !m_ctx || !m_shaders.Init(m_dev)) return false;
 	m_ctx->QueryInterface(IID_PPV_ARGS(&m_ctx1));
 
