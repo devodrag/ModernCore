@@ -74,14 +74,14 @@ public:
 	bool LockAndEnsure(int needW, int needH) noexcept
 	{
 		// Past the cap the glyph cache rejects the request; never rasterize into a smaller DIB than asked.
-		const GlyphScratchSize scratch = GlyphScratchFor(needW, needH);
-		if (!scratch.fits) return false;
+		if (!GlyphScratchFor(needW, needH).fits) return false;
 		AcquireSRWLockExclusive(&m_lock);
 		if (m_dc && m_dib && m_bits && m_w >= needW && m_h >= needH)
 			return true;
+		const GlyphScratchSize grown = GlyphScratchGrow(m_w, m_h, needW, needH);
 		ReleaseLocked();
-		const int allocW = scratch.w;
-		const int allocH = scratch.h;
+		const int allocW = grown.w;
+		const int allocH = grown.h;
 		m_dc = CreateCompatibleDC(nullptr);
 		if (!m_dc) {
 			ReleaseSRWLockExclusive(&m_lock);

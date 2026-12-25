@@ -23,6 +23,12 @@ int main()
 	// Independent axes: a wide-but-short request keeps its own limit per axis.
 	const auto wide = mc::gfx::GlyphScratchFor(900, 40);
 	if (!wide.fits || wide.w != 900 || wide.h < 40 || wide.h > mc::gfx::kGlyphScratchMaxH) ok = false;
+	// Monotonic growth: alternating wide-short and narrow-tall preserves the larger extent on both axes.
+	const auto grown = mc::gfx::GlyphScratchGrow(wide.w, wide.h, 40, 700);
+	if (!grown.fits || grown.w != 900 || grown.h != 700) ok = false;
+	// Invalid/oversized requests are rejected cleanly without modifying growth policy.
+	if (mc::gfx::GlyphScratchGrow(900, 700, 0, 64).fits) ok = false;
+	if (mc::gfx::GlyphScratchGrow(900, 700, 64, mc::gfx::kGlyphScratchMaxH + 1).fits) ok = false;
 	if (!ok) {
 		std::fprintf(stderr, "glyph_scratch_size: FAIL\n");
 		return 1;

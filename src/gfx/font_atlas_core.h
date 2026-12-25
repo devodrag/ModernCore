@@ -158,8 +158,15 @@ public:
 				gi.advance = sz.cx;
 		}
 
+		const uint32_t *dibBits = g_sharedGlyphDib.Bits();
+		const int dibW  = g_sharedGlyphDib.Width();
+		const int dibH  = g_sharedGlyphDib.Height();
+		const int scanW = (std::min)(dibW, needW);
+		const int scanH = (std::min)(dibH, needH);
+		const RECT clipRect{ 0, 0, scanW, scanH };
+
 		g_sharedGlyphDib.ClearDirtyRows();
-		const BOOL drew = ExtTextOutW(memDc, padX, padY, 0, nullptr, &ch, 1, nullptr);
+		const BOOL drew = ExtTextOutW(memDc, padX, padY, ETO_CLIPPED, &clipRect, &ch, 1, nullptr);
 		const BOOL flushed = drew && GdiFlush();
 		SelectObject(memDc, prevF);
 		if (!flushed) {
@@ -168,15 +175,14 @@ public:
 			return nullptr;
 		}
 
-		const uint32_t *dibBits = g_sharedGlyphDib.Bits();
-		const int dibW = g_sharedGlyphDib.Width();
-		const int dibH = g_sharedGlyphDib.Height();
-		int minX = dibW, minY = dibH, maxX = -1, maxY = -1;
+		// Scan only the active [0..scanW) x [0..scanH) region so a 1024x1024 giant-font DIB
+		// does not force small 12px chat/nametag glyphs to scan 4 MB of zeroed pixels.
+		int minX = scanW, minY = scanH, maxX = -1, maxY = -1;
 		constexpr uint64_t kRgbPairMask = 0x00FFFFFF00FFFFFFull;
-		for (int y = 0; y < dibH; ++y) {
+		for (int y = 0; y < scanH; ++y) {
 			const uint32_t *row = dibBits + static_cast<size_t>(y) * static_cast<size_t>(dibW);
 			int x = 0;
-			for (; x + 1 < dibW; x += 2) {
+			for (; x + 1 < scanW; x += 2) {
 				uint64_t pair = 0;
 				memcpy(&pair, row + x, sizeof(pair));
 				if ((pair & kRgbPairMask) == 0u) continue;
@@ -193,7 +199,7 @@ public:
 					if (y > maxY) maxY = y;
 				}
 			}
-			if (x < dibW && (row[x] & 0x00FFFFFFu) != 0u) {
+			if (x < scanW && (row[x] & 0x00FFFFFFu) != 0u) {
 				if (x < minX) minX = x;
 				if (x > maxX) maxX = x;
 				if (y < minY) minY = y;

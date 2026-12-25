@@ -29,4 +29,15 @@ inline GlyphScratchSize GlyphScratchFor(int needW, int needH) noexcept
 	return out;
 }
 
+// Monotonic per-axis growth for the shared DIB: preserves existing dimensions when alternating
+// between wide-short and narrow-tall fonts so CreateDIBSection does not thrash.
+inline GlyphScratchSize GlyphScratchGrow(int curW, int curH, int needW, int needH) noexcept
+{
+	GlyphScratchSize out = GlyphScratchFor(needW, needH);
+	if (!out.fits) return out;
+	out.w = (std::clamp)((std::max)(curW, out.w), kGlyphScratchMinW, kGlyphScratchMaxW);
+	out.h = (std::clamp)((std::max)(curH, out.h), kGlyphScratchMinH, kGlyphScratchMaxH);
+	return out;
+}
+
 } // namespace mc::gfx
