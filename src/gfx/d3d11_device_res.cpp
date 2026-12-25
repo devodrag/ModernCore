@@ -864,7 +864,9 @@ bool ProxyD3D11Device9::SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D 
 	if (!backing && owner && bytes >= 65536u && !owner->IsMainBackBuffer() && !owner->IsGpuWritten() && !owner->HasInflightUploads()) {
 		auto &cpu = owner->CpuBuf();
 		const uintptr_t off = reinterpret_cast<uintptr_t>(data) - reinterpret_cast<uintptr_t>(cpu.data());
-		if (off <= cpu.size() && bytes <= cpu.size() - off) backing = &cpu;
+		// Never pin a multi-MB surface buffer for a small partial-height strip: retaining the whole CPU buffer
+		// forces the next LockRect to copy-on-write duplicate the entire surface (#258 / #398209).
+		if (off <= cpu.size() && bytes <= cpu.size() - off && bytes * 2u >= cpu.size()) backing = &cpu;
 	}
 	if (backing && bytes >= 65536u) {
 		if (auto *blk = backing->retainShare()) {

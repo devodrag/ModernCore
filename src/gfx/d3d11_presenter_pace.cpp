@@ -696,7 +696,7 @@ bool D3D11Presenter::EnqueueStaticTexUpload(D11Surface9 *owner, ID3D11Texture2D 
 	const auto *srcBytes = static_cast<const uint8_t *>(data);
 	const auto &cb = owner->CpuBuf();
 	uint8_t *bufPtr = nullptr; RawByteBuf::SharedBlock *sharedBlk = nullptr; bool ownsData = true;
-	if (!cb.empty() && srcBytes >= cb.data() && srcBytes + bytes <= cb.data() + cb.size()) {
+	if (!cb.empty() && srcBytes >= cb.data() && srcBytes + bytes <= cb.data() + cb.size() && bytes * 2u >= cb.size()) {
 		if ((sharedBlk = owner->CpuBuf().retainShare()) != nullptr) {
 			bufPtr = const_cast<uint8_t *>(srcBytes); ownsData = false; owner->AddInflightUpload();
 		}

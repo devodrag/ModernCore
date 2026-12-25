@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d9_bridge.h"
+#include "d3d9_caps_cache.h"
 #include "../core/amazing_camera_extent.h"
 #include "bringup_diag.h"
 #include "d3d11_device9.h"
@@ -744,7 +745,9 @@ public:
 		const FormatInfo fi = GetFormatInfo(cf, false);
 		if (fi.isKnown) {
 			if (!fi.isDepth && (u & D3DUSAGE_AUTOGENMIPMAP)) return D3DERR_NOTAVAILABLE;
-			return m_real->CheckDeviceFormat(a, t, af, u, rt, cf);
+			return m_capsCache.CheckDeviceFormat(a, t, af, u, rt, cf, [&](UINT ad, D3DDEVTYPE dt, D3DFORMAT afmt, DWORD us, D3DRESOURCETYPE rty, D3DFORMAT cfmt) {
+				return m_real->CheckDeviceFormat(ad, dt, afmt, us, rty, cfmt);
+			});
 		}
 		LogUnmappedFormat("CheckDeviceFormat", cf, UnmappedFormatAction::RefuseCapability);
 		return D3DERR_NOTAVAILABLE;
@@ -752,7 +755,7 @@ public:
 	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT a, D3DDEVTYPE t, D3DFORMAT sf, BOOL w, D3DMULTISAMPLE_TYPE ms, DWORD *ql) override { return m_real->CheckDeviceMultiSampleType(a, t, sf, w, ms, ql); }
 	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT a, D3DDEVTYPE t, D3DFORMAT af, D3DFORMAT rf, D3DFORMAT df) override { return m_real->CheckDepthStencilMatch(a, t, af, rf, df); }
 	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a, D3DDEVTYPE t, D3DFORMAT sf, D3DFORMAT tf) override { return m_real->CheckDeviceFormatConversion(a, t, sf, tf); }
-	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { HRESULT hr = m_real->GetDeviceCaps(a, t, c); if (SUCCEEDED(hr) && c) c->Caps2 |= D3DCAPS2_FULLSCREENGAMMA; return hr; }
+	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a, D3DDEVTYPE t, D3DCAPS9 *c) override { return m_capsCache.GetDeviceCaps(a, t, c, [&](UINT ad, D3DDEVTYPE dt, D3DCAPS9 *o) { return m_real->GetDeviceCaps(ad, dt, o); }); }
 	HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT a) override { return m_real->GetAdapterMonitor(a); }
 
 	HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND focusWnd, DWORD behavior,
@@ -814,6 +817,7 @@ public:
 private:
 	volatile LONG m_ref = 1;
 	IDirect3D9   *m_real;
+	D3D9CapsCache m_capsCache;
 };
 
 IDirect3D9 *WINAPI hkDirect3DCreate9(UINT sdkVer)

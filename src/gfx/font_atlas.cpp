@@ -101,8 +101,7 @@ struct TextVert {
 	float    u, v;
 };
 
-constexpr uint32_t kAtlasW = 1024u;
-constexpr uint32_t kAtlasH = 1024u;
+constexpr uint32_t kMaxAtlasDim = 1024u;
 constexpr uint32_t kFontFallbackMinVaMb = 160u;
 
 bool IsFontFallbackVaSafe() noexcept
@@ -335,25 +334,88 @@ private:
 	void ReleaseAtlas()
 	{
 		if (m_atlasTex) { m_atlasTex->Release(); m_atlasTex = nullptr; }
+		std::vector<uint32_t>().swap(m_atlasCpu);
+		m_atlasW = 0; m_atlasH = 0;
 		m_glyphs.clear();
 		memset(m_fastAscii, 0, sizeof(m_fastAscii));
 		memset(m_fastCyr, 0, sizeof(m_fastCyr));
 		m_penX = 1; m_penY = 1; m_rowH = 0;
 	}
 
+	uint32_t InitialAtlasDim() const noexcept
+	{
+		if (m_lineHeight <= 36) return 256u;
+		if (m_lineHeight <= 72) return 512u;
+		return kMaxAtlasDim;
+	}
+
 	bool EnsureAtlas()
 	{
 		if (m_atlasTex) return true;
 		if (!m_dev) return false;
-		if (FAILED(m_dev->CreateTexture(kAtlasW, kAtlasH, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &m_atlasTex, nullptr)))
+		const uint32_t dim = InitialAtlasDim();
+		if (FAILED(m_dev->CreateTexture(dim, dim, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &m_atlasTex, nullptr)))
 			return false;
-		const RECT fullRect{ 0, 0, static_cast<LONG>(kAtlasW), static_cast<LONG>(kAtlasH) };
-		if (WriteAtlasRegion(fullRect, [](const D3DLOCKED_RECT &lr) {
-			memset(lr.pBits, 0, static_cast<size_t>(lr.Pitch) * kAtlasH);
-		})) return true;
+		// Each glyph upload writes a 1px transparent border and D3D11 textures start zeroed
+		// (recycled textures carry m_needsFullInit), so skip a full-atlas clear upload that
+		// would immediately force a 4 MB copy-on-write memcpy on glyph #1 (#258 / #398209).
+		m_atlasW = dim;
+		m_atlasH = dim;
+		if (dim < kMaxAtlasDim) m_atlasCpu.assign(static_cast<size_t>(dim) * dim, 0u);
+		else std::vector<uint32_t>().swap(m_atlasCpu);
+		return true;
+	}
+
+	bool GrowAtlas()
+	{
+		if (!m_dev || !m_atlasTex || m_atlasW >= kMaxAtlasDim || m_atlasCpu.size() != static_cast<size_t>(m_atlasW) * m_atlasH)
+			return false;
+		const uint32_t oldW = m_atlasW, oldH = m_atlasH;
+		const uint32_t newDim = (std::min)(kMaxAtlasDim, oldW * 2u);
+		IDirect3DTexture9 *newTex = nullptr;
+		if (FAILED(m_dev->CreateTexture(newDim, newDim, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &newTex, nullptr)))
+			return false;
+		const RECT copyRect{ 0, 0, static_cast<LONG>(oldW), static_cast<LONG>(oldH) };
+		D3DLOCKED_RECT lr{};
+		bool ok = SUCCEEDED(newTex->LockRect(0, &lr, &copyRect, 0));
+		if (ok) {
+			const bool writable = lr.pBits && lr.Pitch >= static_cast<INT>(oldW * 4u);
+			if (writable) {
+				for (uint32_t y = 0; y < oldH; ++y) {
+					memcpy(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(y) * lr.Pitch,
+					       m_atlasCpu.data() + static_cast<size_t>(y) * oldW, oldW * 4u);
+				}
+			}
+			ok = SUCCEEDED(newTex->UnlockRect(0)) && writable;
+		}
+		if (!ok) {
+			newTex->Release();
+			return false;
+		}
 		m_atlasTex->Release();
-		m_atlasTex = nullptr;
-		return false;
+		m_atlasTex = newTex;
+		if (newDim < kMaxAtlasDim) {
+			std::vector<uint32_t> grown(static_cast<size_t>(newDim) * newDim, 0u);
+			for (uint32_t y = 0; y < oldH; ++y) {
+				memcpy(grown.data() + static_cast<size_t>(y) * newDim,
+				       m_atlasCpu.data() + static_cast<size_t>(y) * oldW, oldW * 4u);
+			}
+			m_atlasCpu.swap(grown);
+		} else {
+			std::vector<uint32_t>().swap(m_atlasCpu);
+		}
+		const float uvScale = static_cast<float>(oldW) / static_cast<float>(newDim);
+		for (auto &kv : m_glyphs) {
+			if (!kv.second.hasPixels) continue;
+			kv.second.u0 *= uvScale; kv.second.u1 *= uvScale;
+			kv.second.v0 *= uvScale; kv.second.v1 *= uvScale;
+		}
+		m_atlasW = newDim;
+		m_atlasH = newDim;
+		m_penX   = 1;
+		m_penY   = oldH + 1u;
+		m_rowH   = 0;
+		return true;
 	}
 
 	template<class WritePixels>
@@ -383,6 +445,8 @@ private:
 		m_oldFont = nullptr;
 		m_dibBits = nullptr;
 		m_dibW = m_dibH = 0;
+		m_dibDirtyY0 = 0;
+		m_dibDirtyY1 = -1;
 	}
 
 	bool EnsureDib(int w, int h)
@@ -440,6 +504,21 @@ private:
 
 		HDC realDc = m_real->GetDC();
 		if (!realDc) return nullptr;
+		// Space / NBSP never produce inked pixels: measure advance directly on realDc without DIB/GdiFlush/atlas I/O.
+		if (ch == L' ' || ch == 0x00A0u) {
+			GlyphInfo gi{};
+			static constexpr MAT2 kIdentMat2 = { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 1 } };
+			GLYPHMETRICS gm{};
+			ABC abc{};
+			SIZE sz{};
+			if (GetGlyphOutlineW(realDc, ch, GGO_METRICS, &gm, 0u, nullptr, &kIdentMat2) != GDI_ERROR && gm.gmCellIncX > 0)
+				gi.advance = gm.gmCellIncX;
+			else if (GetCharABCWidthsW(realDc, ch, ch, &abc))
+				gi.advance = abc.abcA + static_cast<int>(abc.abcB) + abc.abcC;
+			else if (GetTextExtentPoint32W(realDc, &ch, 1, &sz))
+				gi.advance = sz.cx;
+			return cacheAndReturn(gi);
+		}
 		HFONT hfont = static_cast<HFONT>(GetCurrentObject(realDc, OBJ_FONT));
 		if (!hfont) return nullptr;
 
@@ -495,59 +574,102 @@ private:
 				gi.advance = sz.cx;
 		}
 
-		// Rasterize via GDI ExtTextOutW into DIBSection so ClearType/AA/Non-AA hinting and bold
-		// stem weight match vanilla d3dx9 ID3DXFont 1-to-1 (cached once per unique character).
-		memset(m_dibBits, 0, static_cast<size_t>(m_dibW) * static_cast<size_t>(m_dibH) * 4u);
+		// Clear only rows dirtied by the previous glyph (Windows zero-initializes freshly created DIBSections).
+		if (m_dibDirtyY1 >= m_dibDirtyY0) {
+			const int cy0 = (std::max)(0, m_dibDirtyY0);
+			const int cy1 = (std::min)(m_dibH - 1, m_dibDirtyY1);
+			if (cy1 >= cy0) {
+				memset(m_dibBits + static_cast<size_t>(cy0) * static_cast<size_t>(m_dibW), 0,
+				       static_cast<size_t>(cy1 - cy0 + 1) * static_cast<size_t>(m_dibW) * 4u);
+			}
+			m_dibDirtyY0 = 0;
+			m_dibDirtyY1 = -1;
+		}
 		const BOOL drew = ExtTextOutW(m_memDc, padX, padY, 0, nullptr, &ch, 1, nullptr);
 		const BOOL flushed = drew && GdiFlush();
 		if (usedFallbackFont) SelectObject(m_memDc, hfont);
 		if (!flushed) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return nullptr; }
 
 		int minX = m_dibW, minY = m_dibH, maxX = -1, maxY = -1;
+		constexpr uint64_t kRgbPairMask = 0x00FFFFFF00FFFFFFull;
 		for (int y = 0; y < m_dibH; ++y) {
 			const uint32_t *row = m_dibBits + static_cast<size_t>(y) * static_cast<size_t>(m_dibW);
-			for (int x = 0; x < m_dibW; ++x) {
+			int x = 0;
+			for (; x + 1 < m_dibW; x += 2) {
+				uint64_t pair = 0;
+				memcpy(&pair, row + x, sizeof(pair));
+				if ((pair & kRgbPairMask) == 0u) continue;
 				if ((row[x] & 0x00FFFFFFu) != 0u) {
 					if (x < minX) minX = x;
 					if (x > maxX) maxX = x;
 					if (y < minY) minY = y;
 					if (y > maxY) maxY = y;
 				}
+				if ((row[x + 1] & 0x00FFFFFFu) != 0u) {
+					if (x + 1 < minX) minX = x + 1;
+					if (x + 1 > maxX) maxX = x + 1;
+					if (y < minY) minY = y;
+					if (y > maxY) maxY = y;
+				}
+			}
+			if (x < m_dibW && (row[x] & 0x00FFFFFFu) != 0u) {
+				if (x < minX) minX = x;
+				if (x > maxX) maxX = x;
+				if (y < minY) minY = y;
+				if (y > maxY) maxY = y;
 			}
 		}
 		if (maxX < minX || maxY < minY)
 			return cacheAndReturn(gi);
+		m_dibDirtyY0 = minY;
+		m_dibDirtyY1 = maxY;
 
+		if (!EnsureAtlas()) return nullptr;
 		const uint32_t gw = static_cast<uint32_t>(maxX - minX + 1);
 		const uint32_t gh = static_cast<uint32_t>(maxY - minY + 1);
-		if (m_penX + gw + 2u >= kAtlasW) {
+		if (gw + 2u >= m_atlasW || gh + 2u >= m_atlasH) {
+			if (!GrowAtlas() || gw + 2u >= m_atlasW || gh + 2u >= m_atlasH) return nullptr;
+		}
+		if (m_penX + gw + 2u >= m_atlasW) {
 			m_penX = 1;
 			m_penY += m_rowH + 2u;
 			m_rowH = 0;
 		}
-		if (m_penY + gh + 2u >= kAtlasH || !EnsureAtlas()) return nullptr; // atlas full or alloc failed -> fallback to real ID3DXFont
+		if (m_penY + gh + 2u >= m_atlasH && (!GrowAtlas() || m_penY + gh + 2u >= m_atlasH))
+			return nullptr; // atlas full or alloc failed -> fallback to real ID3DXFont
 
-		RECT ur{ static_cast<LONG>(m_penX), static_cast<LONG>(m_penY),
-		         static_cast<LONG>(m_penX + gw), static_cast<LONG>(m_penY + gh) };
-		if (!WriteAtlasRegion(ur, [&](const D3DLOCKED_RECT &lr) {
+		const RECT ur{ static_cast<LONG>(m_penX), static_cast<LONG>(m_penY),
+		               static_cast<LONG>(m_penX + gw), static_cast<LONG>(m_penY + gh) };
+		const RECT urPad{ static_cast<LONG>(m_penX - 1u), static_cast<LONG>(m_penY - 1u),
+		                  static_cast<LONG>(m_penX + gw + 1u), static_cast<LONG>(m_penY + gh + 1u) };
+		if (!WriteAtlasRegion(urPad, [&](const D3DLOCKED_RECT &lr) {
+			const size_t padRowBytes = static_cast<size_t>(gw + 2u) * 4u;
+			memset(static_cast<uint8_t *>(lr.pBits), 0, padRowBytes);
+			memset(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(gh + 1u) * lr.Pitch, 0, padRowBytes);
 			for (uint32_t y = 0; y < gh; ++y) {
-				auto *dst = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(y) * lr.Pitch);
+				auto *dst = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(y + 1u) * lr.Pitch);
 				const uint32_t *src = m_dibBits + static_cast<size_t>(minY + static_cast<int>(y)) * static_cast<size_t>(m_dibW) + static_cast<size_t>(minX);
+				dst[0] = 0u;
 				for (uint32_t x = 0; x < gw; ++x) {
 					const uint32_t p = src[x];
 					const uint32_t r = (p >> 16) & 0xFFu;
 					const uint32_t g = (p >>  8) & 0xFFu;
 					const uint32_t b =  p        & 0xFFu;
 					const uint32_t a = (77u * r + 150u * g + 29u * b + 128u) >> 8;
-					dst[x] = (a << 24) | 0x00FFFFFFu;
+					dst[x + 1u] = (a << 24) | 0x00FFFFFFu;
+				}
+				dst[gw + 1u] = 0u;
+				if (!m_atlasCpu.empty()) {
+					memcpy(m_atlasCpu.data() + static_cast<size_t>(m_penY + y) * m_atlasW + m_penX,
+					       dst + 1u, static_cast<size_t>(gw) * 4u);
 				}
 			}
 		})) return nullptr;
 
-		gi.u0        = static_cast<float>(m_penX) / static_cast<float>(kAtlasW);
-		gi.v0        = static_cast<float>(m_penY) / static_cast<float>(kAtlasH);
-		gi.u1        = static_cast<float>(m_penX + gw) / static_cast<float>(kAtlasW);
-		gi.v1        = static_cast<float>(m_penY + gh) / static_cast<float>(kAtlasH);
+		gi.u0        = static_cast<float>(m_penX) / static_cast<float>(m_atlasW);
+		gi.v0        = static_cast<float>(m_penY) / static_cast<float>(m_atlasH);
+		gi.u1        = static_cast<float>(m_penX + gw) / static_cast<float>(m_atlasW);
+		gi.v1        = static_cast<float>(m_penY + gh) / static_cast<float>(m_atlasH);
 		gi.srcRect   = ur;
 		gi.bearingX  = minX - padX;
 		gi.bearingY  = minY - padY;
@@ -872,6 +994,9 @@ private:
 	TEXTMETRICW                             m_tm{};
 	int                                     m_lineHeight = 16;
 	IDirect3DTexture9                      *m_atlasTex   = nullptr;
+	std::vector<uint32_t>                   m_atlasCpu;
+	uint32_t                                m_atlasW     = 0;
+	uint32_t                                m_atlasH     = 0;
 	HDC                                     m_memDc      = nullptr;
 	HBITMAP                                 m_dib        = nullptr;
 	HGDIOBJ                                 m_oldDib     = nullptr;
@@ -879,6 +1004,8 @@ private:
 	uint32_t                               *m_dibBits    = nullptr;
 	int                                     m_dibW       = 0;
 	int                                     m_dibH       = 0;
+	int                                     m_dibDirtyY0 = 0;
+	int                                     m_dibDirtyY1 = -1;
 	uint32_t                                m_penX = 1, m_penY = 1, m_rowH = 0;
 	std::atomic<bool>                       m_atlasInvalidated{false}; // [Atomic: device loss callback -> draw]
 	std::unordered_map<wchar_t, GlyphInfo>  m_glyphs;

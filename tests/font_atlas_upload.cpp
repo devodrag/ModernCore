@@ -6,10 +6,13 @@
 #pragma comment(lib, "gdi32.lib")
 
 struct TestTexture {
+	uint32_t width = 1024;
+	uint32_t height = 1024;
 	std::vector<uint32_t> pixels = std::vector<uint32_t>(1024u * 1024u);
 	HRESULT lockResult = D3D_OK;
 	HRESULT unlockResult = D3D_OK;
 	bool nullBits = false;
+	unsigned fullLocks = 0;
 	unsigned regionLocks = 0;
 	unsigned unlocks = 0;
 	unsigned releases = 0;
@@ -18,11 +21,16 @@ struct TestTexture {
 	void Release() { ++releases; }
 	HRESULT LockRect(UINT, D3DLOCKED_RECT *out, const RECT *rect, DWORD)
 	{
-		const bool full = rect->right == 1024;
-		if (!full) ++regionLocks;
+		const bool full = rect->left == 0 && rect->top == 0 &&
+		                  rect->right == static_cast<LONG>(width) && rect->bottom == static_cast<LONG>(height);
+		if (full) ++fullLocks;
+		else ++regionLocks;
 		if (FAILED(lockResult)) return lockResult;
-		out->Pitch = 1024 * sizeof(uint32_t);
-		out->pBits = !full && nullBits ? nullptr : pixels.data() + rect->top * 1024 + rect->left;
+		if (rect->left < 0 || rect->top < 0 ||
+		    rect->right > static_cast<LONG>(width) || rect->bottom > static_cast<LONG>(height))
+			return D3DERR_INVALIDCALL;
+		out->Pitch = static_cast<INT>(width * sizeof(uint32_t));
+		out->pBits = !full && nullBits ? nullptr : pixels.data() + static_cast<size_t>(rect->top) * width + rect->left;
 		return D3D_OK;
 	}
 	HRESULT UnlockRect(UINT)
@@ -38,11 +46,16 @@ struct TestTexture {
 
 struct TestDevice {
 	TestTexture texture;
+	unsigned createCount = 0;
 	bool scissorDisabled = false;
 	void AddRef() {}
 	void Release() {}
-	HRESULT CreateTexture(UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, TestTexture **out, HANDLE *)
+	HRESULT CreateTexture(UINT w, UINT h, UINT, DWORD, D3DFORMAT, D3DPOOL, TestTexture **out, HANDLE *)
 	{
+		++createCount;
+		texture.width = w;
+		texture.height = h;
+		texture.pixels.assign(static_cast<size_t>(w) * h, 0u);
 		*out = &texture;
 		return D3D_OK;
 	}
@@ -203,6 +216,58 @@ int main()
 		const int r1 = safeFont.DrawTextW(nullptr, L"Test", -1, &frc, DT_RTLREADING, 0xFFFFFFFFu);
 		const int r2 = safeFont.DrawTextW(nullptr, L"Test", -1, &frc, DT_RTLREADING, 0xFFFFFFFFu);
 		check(r1 > 0 && r2 > 0 && crashingReal.fallback == 1, "SEH catches native DrawTextW crash and latches suppression");
+	}
+	// Right-sized 256x256 initial atlas, zero full-atlas clear upload, whitespace fast-path, and seamless GrowAtlas (#258 / #398209).
+	{
+		TestDevice growDev;
+		TestFont growReal;
+		HFONT bigFont = CreateFontW(-28, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+		                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		                            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Arial");
+		HGDIOBJ prevObj = bigFont ? SelectObject(growReal.dc, bigFont) : nullptr;
+		mc::gfx::ProxyID3DXFont growFont(&growDev, &growReal);
+
+		RECT spRc{ 0, 0, 0, 0 };
+		const int spH = growFont.DrawTextW(nullptr, L"   ", 3, &spRc, DT_CALCRECT, 0xFFFFFFFFu);
+		check(spH > 0 && spRc.right > spRc.left && growDev.createCount == 0 && growDev.texture.regionLocks == 0,
+		      "whitespace fast-path measures advance without creating or locking atlas");
+
+		RECT aRc{ 0, 0, 0, 0 };
+		check(growFont.DrawTextW(nullptr, L"A", 1, &aRc, DT_CALCRECT, 0xFFFFFFFFu) > 0, "first inked glyph succeeds");
+		check(growDev.createCount == 1 && growDev.texture.width == 256u && growDev.texture.height == 256u &&
+		      growDev.texture.fullLocks == 0u, "initial atlas is 256x256 with zero full-atlas clear upload");
+
+		wchar_t many[180];
+		int n = 0;
+		for (wchar_t c = 0x21; c <= 0x7E && n < 179; ++c) many[n++] = c;
+		for (wchar_t c = 0x0410; c <= 0x044F && n < 179; ++c) many[n++] = c;
+		many[n] = L'\0';
+		RECT mRc{ 0, 0, 0, 0 };
+		const int mH = growFont.DrawTextW(nullptr, many, n, &mRc, DT_CALCRECT | DT_NOPREFIX, 0xFFFFFFFFu);
+		bool hasOldHalfPixels = false, hasNewHalfPixels = false;
+		for (uint32_t y = 0; y < 256u && y < growDev.texture.height; ++y) {
+			for (uint32_t x = 0; x < 256u && x < growDev.texture.width; ++x) {
+				if ((growDev.texture.pixels[static_cast<size_t>(y) * growDev.texture.width + x] >> 24) != 0u) {
+					hasOldHalfPixels = true; break;
+				}
+			}
+			if (hasOldHalfPixels) break;
+		}
+		for (uint32_t y = 256u; y < growDev.texture.height; ++y) {
+			for (uint32_t x = 0; x < growDev.texture.width; ++x) {
+				if ((growDev.texture.pixels[static_cast<size_t>(y) * growDev.texture.width + x] >> 24) != 0u) {
+					hasNewHalfPixels = true; break;
+				}
+			}
+			if (hasNewHalfPixels) break;
+		}
+		check(mH > 0 && growReal.fallback == 0u && growDev.createCount >= 2u &&
+		      growDev.texture.width >= 512u && growDev.texture.height >= 512u &&
+		      hasOldHalfPixels && hasNewHalfPixels,
+		      "GrowAtlas seamlessly grows 256->512 preserving existing glyphs and writing new ones");
+
+		if (prevObj) SelectObject(growReal.dc, prevObj);
+		if (bigFont) DeleteObject(bigFont);
 	}
 	return failures != 0;
 }
