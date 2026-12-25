@@ -72,6 +72,13 @@ int main()
 		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT1, queryFmt) == D3DERR_NOTAVAILABLE && fmtQueries == 2u, "fmt distinct DXT1 misses cache");
 		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT1, queryFmt) == D3DERR_NOTAVAILABLE && fmtQueries == 2u, "fmt second DXT1 hits cache");
 
+		unsigned lostFmtQueries = 0;
+		auto queryLostFmt = [&](UINT, D3DDEVTYPE, D3DFORMAT, DWORD, D3DRESOURCETYPE, D3DFORMAT) -> HRESULT {
+			return (++lostFmtQueries == 1u) ? D3DERR_DEVICELOST : D3D_OK;
+		};
+		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT5, queryLostFmt) == D3DERR_DEVICELOST && lostFmtQueries == 1u, "fmt transient DEVICELOST propagates");
+		Check(cache.CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT5, queryLostFmt) == D3D_OK && lostFmtQueries == 2u, "fmt transient DEVICELOST not cached");
+
 		unsigned msQueries = 0;
 		auto queryMs = [&](UINT, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE, DWORD *lv) -> HRESULT {
 			++msQueries;

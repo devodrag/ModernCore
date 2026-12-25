@@ -120,9 +120,11 @@ public:
 		if (hit) return static_cast<HRESULT>(cachedHr);
 
 		const HRESULT hr = query(adapter, devType, adapterFmt, usage, rType, checkFmt);
-		AcquireSRWLockExclusive(&m_lock);
-		m_formats.Insert(key, static_cast<int32_t>(hr));
-		ReleaseSRWLockExclusive(&m_lock);
+		if (IsCacheableCapsHr(hr)) {
+			AcquireSRWLockExclusive(&m_lock);
+			m_formats.Insert(key, static_cast<int32_t>(hr));
+			ReleaseSRWLockExclusive(&m_lock);
+		}
 		return hr;
 	}
 
