@@ -124,7 +124,12 @@ int main()
 	dev->SetFVF(D3DFVF_XYZ | D3DFVF_TEX1);
 	dev->SetTexture(D3DDMAPSAMPLER, nullptr);
 	dev->SetTexture(16u, nullptr);
-	CheckStage(dev, 16u, nullptr, 0);
+	{
+		IDirect3DBaseTexture9 *oobTex = nullptr;
+		DWORD oobVal = 0xDEADBEEFu;
+		Check(SUCCEEDED(dev->GetTexture(16u, &oobTex)) && oobTex == nullptr, "oob texture stage");
+		Check(dev->GetSamplerState(16u, D3DSAMP_ADDRESSU, &oobVal) == D3DERR_INVALIDCALL && oobVal == 0xDEADBEEFu, "oob sampler stage");
+	}
 	CheckStage(dev, D3DVERTEXTEXTURESAMPLER0, t, D3DTADDRESS_CLAMP);
 	td.BindFlags = D3D11_BIND_RENDER_TARGET;
 	ID3D11Texture2D *rt = nullptr;
