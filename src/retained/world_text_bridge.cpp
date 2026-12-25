@@ -701,6 +701,13 @@ bool TryActivateWorldTextL5(gfx::ProxyD3D11Device9 *dev)
 		}
 		return false;
 	}
+	if (!IsGta10US()) {
+		if (!g_scanAttempted) {
+			g_scanAttempted = true;
+			LogInfo("WorldTextL5: non-1.0US executable -> staying at L4 (native samp.dll LOS)");
+		}
+		return false;
+	}
 	if (SentinelLevel() < DegradeLevel::kL4UniversalUltra) return false;
 	if (g_scanAttempted && !GetModuleHandleA("samp.dll") && !GetModuleHandleA("azmp.dll")) return false;
 
@@ -755,8 +762,8 @@ bool TryActivateWorldTextL5(gfx::ProxyD3D11Device9 *dev)
 
 	g_installed = true;
 	SentinelPromoteToL5();
-	LogInfo("WorldTextL5: active (3DLabels=1 NameTags=%d HealthBars=%d ParallelLOS=%d FLA=%d)",
-	        g_hasNameTags ? 1 : 0, g_hasHealthBars ? 1 : 0, SentinelEnv().hasFLA ? 0 : 1, SentinelEnv().hasFLA ? 1 : 0);
+	LogInfo("WorldTextL5: active (3DLabels=1 NameTags=%d HealthBars=%d NativeLOS=1 FLA=%d)",
+	        g_hasNameTags ? 1 : 0, g_hasHealthBars ? 1 : 0, SentinelEnv().hasFLA ? 1 : 0);
 	return true;
 }
 

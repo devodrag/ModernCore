@@ -56,6 +56,8 @@ bool EvalLocalPedLiveDeltaForPoint(uint32_t, uint32_t, const float[3], int64_t, 
 
 namespace mc {
 Config g_cfg{};
+bool g_isGta10Us = true;
+bool IsGta10US() { return g_isGta10Us; }
 uint32_t GetMaxFps() { return 0u; }
 const SampInfo &ScanSampModule() { static SampInfo info{}; return info; }
 DegradeLevel SentinelLevel() { return DegradeLevel::kL5FullUltra; }
@@ -154,6 +156,18 @@ int main()
 		return 1;
 	}
 	if (!CheckOptionalHooks(dev)) return 1;
+	// Non-1.0US executables must stay at L4 so native samp.dll handles 3D label LOS.
+	{
+		mc::g_cfg.worldTextGpu = true;
+		mc::g_isGta10Us = false;
+		mc::retained::g_scanAttempted = false;
+		if (mc::retained::TryActivateWorldTextL5(&dev)) {
+			std::fputs("TryActivateWorldTextL5 activated on non-1.0US executable\n", stderr);
+			return 1;
+		}
+		mc::g_isGta10Us = true;
+		mc::retained::g_scanAttempted = false;
+	}
 	// Behavioral Issue #19 verification: StageHealthBarSeh must stage 0.0f / -0.0f HP bars (alive player with 0 < HP < 1)
 	// and reject negative / NaN / Inf values without relying on source-text greps.
 	{

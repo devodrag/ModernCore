@@ -248,9 +248,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::DrawIndexedPrimitiveUP(D3DPRIMITIVE
 bool ProxyD3D11Device9::GetLast3DEyePos(float outEye[3])
 {
 	const D3DMATRIX &v = m_hasLast3DView ? m_last3DView : m_view;
-	outEye[0] = -(v._41 * v._11 + v._42 * v._12 + v._43 * v._13);
-	outEye[1] = -(v._41 * v._21 + v._42 * v._22 + v._43 * v._23);
-	outEye[2] = -(v._41 * v._31 + v._42 * v._32 + v._43 * v._33);
+	mc::input::ExtractViewCamPos(v, outEye);
 	return m_hasLast3DView;
 }
 
