@@ -73,6 +73,11 @@ public:
 
 	// CheckDeviceMultiSampleType / CheckDeviceFormatConversion / CheckDepthStencilMatch: same idea as the two
 	// caches above, but keyed by the full argument tuple (a mod asking per texture must not hit d3d9.dll).
+	static bool IsCacheableCapsHr(HRESULT hr) noexcept
+	{
+		return SUCCEEDED(hr) || hr == D3DERR_NOTAVAILABLE || hr == D3DERR_INVALIDCALL;
+	}
+
 	template <class QueryFn>
 	HRESULT CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE devType, D3DFORMAT surfaceFmt, BOOL windowed,
 	                                   D3DMULTISAMPLE_TYPE msType, DWORD *qualityLevels, QueryFn &&query)
@@ -84,15 +89,18 @@ public:
 		const bool hit = m_queries.Find(key, cached);
 		ReleaseSRWLockShared(&m_lock);
 		if (hit) {
-			if (qualityLevels) *qualityLevels = cached.quality;
-			return static_cast<HRESULT>(cached.hr);
+			const HRESULT cachedHr = static_cast<HRESULT>(cached.hr);
+			if (SUCCEEDED(cachedHr) && qualityLevels) *qualityLevels = cached.quality;
+			return cachedHr;
 		}
 		DWORD levels = 0u;
 		const HRESULT hr = query(adapter, devType, surfaceFmt, windowed, msType, &levels);
-		AcquireSRWLockExclusive(&m_lock);
-		m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), levels });
-		ReleaseSRWLockExclusive(&m_lock);
-		if (qualityLevels) *qualityLevels = levels;
+		if (IsCacheableCapsHr(hr)) {
+			AcquireSRWLockExclusive(&m_lock);
+			m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), SUCCEEDED(hr) ? levels : 0u });
+			ReleaseSRWLockExclusive(&m_lock);
+		}
+		if (SUCCEEDED(hr) && qualityLevels) *qualityLevels = levels;
 		return hr;
 	}
 
@@ -107,9 +115,11 @@ public:
 		ReleaseSRWLockShared(&m_lock);
 		if (hit) return static_cast<HRESULT>(cached.hr);
 		const HRESULT hr = query(adapter, devType, srcFmt, dstFmt);
-		AcquireSRWLockExclusive(&m_lock);
-		m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), 0u });
-		ReleaseSRWLockExclusive(&m_lock);
+		if (IsCacheableCapsHr(hr)) {
+			AcquireSRWLockExclusive(&m_lock);
+			m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), 0u });
+			ReleaseSRWLockExclusive(&m_lock);
+		}
 		return hr;
 	}
 
@@ -125,9 +135,11 @@ public:
 		ReleaseSRWLockShared(&m_lock);
 		if (hit) return static_cast<HRESULT>(cached.hr);
 		const HRESULT hr = query(adapter, devType, adapterFmt, rtFmt, dsFmt);
-		AcquireSRWLockExclusive(&m_lock);
-		m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), 0u });
-		ReleaseSRWLockExclusive(&m_lock);
+		if (IsCacheableCapsHr(hr)) {
+			AcquireSRWLockExclusive(&m_lock);
+			m_queries.Insert(key, CapsQueryResult{ static_cast<int32_t>(hr), 0u });
+			ReleaseSRWLockExclusive(&m_lock);
+		}
 		return hr;
 	}
 

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "gfx/caps_query_table.h"
+#include "gfx/d3d9_caps_cache.h"
 #include <cstdio>
 
 using mc::gfx::CapsQueryKey;
@@ -50,6 +51,36 @@ int main()
 	// Slot pressure may evict old keys, but never makes a stale answer appear for a different question.
 	t.Clear();
 	if (t.Find(msKey, out) || t.Find(convKey, out)) ok = false;
+
+	// D3D9CapsCache conformance (#341): failed CheckDeviceMultiSampleType must leave *qualityLevels untouched,
+	// and transient driver errors (e.g. D3DERR_DEVICELOST) must never poison the immutable caps cache.
+	mc::gfx::D3D9CapsCache cache;
+	DWORD sentinelLevels = 0xDEADBEEFu;
+	int calls = 0;
+	const HRESULT hrNa1 = cache.CheckDeviceMultiSampleType(
+		0u, D3DDEVTYPE_HAL, D3DFMT_A8R8G8B8, TRUE, D3DMULTISAMPLE_16_SAMPLES, &sentinelLevels,
+		[&](UINT, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE, DWORD *ql) {
+			++calls;
+			if (ql) *ql = 0u;
+			return D3DERR_NOTAVAILABLE;
+		});
+	if (hrNa1 != D3DERR_NOTAVAILABLE || sentinelLevels != 0xDEADBEEFu || calls != 1) ok = false;
+	const HRESULT hrNa2 = cache.CheckDeviceMultiSampleType(
+		0u, D3DDEVTYPE_HAL, D3DFMT_A8R8G8B8, TRUE, D3DMULTISAMPLE_16_SAMPLES, &sentinelLevels,
+		[&](UINT, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE, DWORD *) { ++calls; return D3D_OK; });
+	if (hrNa2 != D3DERR_NOTAVAILABLE || sentinelLevels != 0xDEADBEEFu || calls != 1) ok = false;
+
+	int lostCalls = 0;
+	const HRESULT hrLost = cache.CheckDeviceFormatConversion(
+		0u, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
+		[&](UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT) { ++lostCalls; return D3DERR_DEVICELOST; });
+	const HRESULT hrRec = cache.CheckDeviceFormatConversion(
+		0u, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
+		[&](UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT) { ++lostCalls; return D3D_OK; });
+	const HRESULT hrHit = cache.CheckDeviceFormatConversion(
+		0u, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
+		[&](UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT) { ++lostCalls; return D3DERR_NOTAVAILABLE; });
+	if (hrLost != D3DERR_DEVICELOST || hrRec != D3D_OK || hrHit != D3D_OK || lostCalls != 2) ok = false;
 
 	if (!ok) {
 		std::fprintf(stderr, "caps_query_table: FAIL\n");
